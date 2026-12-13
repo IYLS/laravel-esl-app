@@ -115,10 +115,13 @@ trait BuildsTrackingSchema
         Schema::create('tracking', function (Blueprint $table) {
             $table->id();
             $table->string('intent_number');
+            $table->string('submit_action', 20)->default('check');
+            $table->unsignedInteger('reset_count')->default(0);
             $table->integer('time_spent_in_seconds')->default(0);
             $table->string('correct_answers')->nullable();
             $table->string('wrong_answers')->nullable();
             $table->integer('exercise_id');
+            $table->unsignedBigInteger('unit_id')->nullable();
             $table->integer('user_id');
             $table->timestamps();
             $table->softDeletes();
@@ -148,6 +151,25 @@ trait BuildsTrackingSchema
             $table->integer('question_id')->nullable();
             $table->string('feedback_type');
             $table->integer('open_count')->default(0);
+            $table->unsignedInteger('time_spent_seconds')->default(0);
+            $table->timestamps();
+        });
+
+        Schema::create('student_interaction_events', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('user_id');
+            $table->unsignedBigInteger('unit_id');
+            $table->unsignedBigInteger('exercise_id')->nullable();
+            $table->unsignedBigInteger('question_id')->nullable();
+            $table->unsignedBigInteger('tracking_id')->nullable();
+            $table->unsignedInteger('attempt_number')->default(1);
+            $table->string('event_category', 30);
+            $table->string('event_type', 40);
+            $table->unsignedInteger('duration_seconds')->nullable();
+            $table->decimal('video_time_from', 8, 2)->nullable();
+            $table->decimal('video_time_to', 8, 2)->nullable();
+            $table->json('metadata')->nullable();
+            $table->timestamp('occurred_at');
             $table->timestamps();
         });
 
