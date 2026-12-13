@@ -45,6 +45,33 @@ class StudentController extends Controller
             return $tracking->exercise_id;
         })->toArray();
 
+        $unitExerciseIds = $unit->sections
+            ->flatMap(fn ($section) => $section->exercises->pluck('id'))
+            ->values()
+            ->all();
+
+        $attempts_by_exercise = [];
+        if (! empty($unitExerciseIds)) {
+            $unitTrackings = Tracking::select(['id', 'exercise_id'])
+                ->where('user_id', $user->id)
+                ->whereIn('exercise_id', $unitExerciseIds)
+                ->orderBy('created_at')
+                ->orderBy('id')
+                ->get();
+
+            foreach ($unitTrackings as $unitTracking) {
+                $eid = (int) $unitTracking->exercise_id;
+                if (! isset($attempts_by_exercise[$eid])) {
+                    $attempts_by_exercise[$eid] = [
+                        'count' => 0,
+                        'last_tracking_id' => null,
+                    ];
+                }
+                $attempts_by_exercise[$eid]['count']++;
+                $attempts_by_exercise[$eid]['last_tracking_id'] = (int) $unitTracking->id;
+            }
+        }
+
         // Calcular progreso de la unidad (ejercicios completados / total de ejercicios, excluyendo tipo 5)
         $total_exercises = 0;
         $completed_count = 0;
@@ -70,7 +97,7 @@ class StudentController extends Controller
         if ($unit->translation_enabled) array_push($help_options, $unit->translation);
         if ($unit->dictionary_enabled) array_push($help_options, $unit->dictionary);
 
-        return view('student.show', compact(['unit', 'keywords', 'help_options', 'user', 'completed_exercises', 'first_exercise_id', 'unit_progress', 'completed_count', 'total_exercises', 'has_exercises']));
+        return view('student.show', compact(['unit', 'keywords', 'help_options', 'user', 'completed_exercises', 'attempts_by_exercise', 'first_exercise_id', 'unit_progress', 'completed_count', 'total_exercises', 'has_exercises']));
     }
 
     public function groupProgress($unit_id)

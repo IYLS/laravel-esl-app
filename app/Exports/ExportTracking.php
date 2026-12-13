@@ -7,6 +7,7 @@ use App\Exports\Sheets\CompletedExercisesSheet;
 use App\Exports\Sheets\CorrectPerExerciseSheet;
 use App\Exports\Sheets\ExerciseCategoryTimeSheet;
 use App\Exports\Sheets\FeedbackSheet;
+use App\Exports\Sheets\FeedbackTimeSheet;
 use App\Exports\Sheets\ForumSheet;
 use App\Exports\Sheets\HelpOptionsInteractionsSheet;
 use App\Exports\Sheets\HelpOptionsTimeSheet;
@@ -68,6 +69,7 @@ class ExportTracking
             new ExerciseCategoryTimeSheet($context),
             new ReflectionSheet($context),
             new FeedbackSheet($context),
+            new FeedbackTimeSheet($context),
             new HelpOptionsInteractionsSheet($context),
             new HelpOptionsTimeSheet($context),
             new ForumSheet($context),

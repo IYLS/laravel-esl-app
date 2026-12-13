@@ -114,6 +114,343 @@
     }
 
     // ============================================================================
+    // MÓDULO: Telemetría de Interacciones (Video, Reset, Try Again y Tiempo Feedback)
+    // ============================================================================
+    const InteractionTracker = {
+        queue: [],
+        flushTimer: null,
+        FLUSH_DELAY_MS: 1200,
+        exerciseStates: {},
+        activeFeedback: null,
+
+        getContext() {
+            return window.studentTrackingContext || {
+                unitId: null,
+                userId: null,
+                batchUrl: '/student/interactions/batch',
+                csrfToken: document.querySelector('input[name="_token"]')?.value || '',
+                firstExerciseId: null,
+                attemptsByExercise: {}
+            };
+        },
+
+        init() {
+            const ctx = this.getContext();
+            const map = ctx.attemptsByExercise || {};
+            Object.keys(map).forEach(exId => {
+                const info = map[exId] || {};
+                this.exerciseStates[String(exId)] = {
+                    attemptCount: parseInt(info.count, 10) || 0,
+                    lastTrackingId: info.last_tracking_id ? parseInt(info.last_tracking_id, 10) : null,
+                    pendingResetCount: 0
+                };
+            });
+
+            // Escuchar reproducción directa en audios de Elaborative feedback
+            document.querySelectorAll('audio[id^="elaborative-feedback-"]').forEach(audio => {
+                audio.addEventListener('play', () => {
+                    const qid = parseInt(audio.getAttribute('data-question-id') || audio.id.replace('elaborative-feedback-', ''), 10);
+                    const exId = parseInt(audio.getAttribute('data-exercise-id') || this.getCurrentExerciseId() || '0', 10) || null;
+                    if (!qid) return;
+
+                    if (!this.activeFeedback || this.activeFeedback.questionId !== qid || this.activeFeedback.type !== 'elaborative') {
+                        this.stopActiveFeedback({ collapseUI: false });
+                        this.activeFeedback = {
+                            exerciseId: exId,
+                            questionId: qid,
+                            type: 'elaborative',
+                            startedAt: Date.now()
+                        };
+                    }
+                });
+            });
+
+            // Flush seguro al ocultar pestaña o abandonar la vista
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'hidden') {
+                    this.stopActiveFeedback({ collapseUI: false });
+                    this.flush({ useBeacon: true });
+                }
+            });
+
+            window.addEventListener('pagehide', () => {
+                this.stopActiveFeedback({ collapseUI: false });
+                this.flush({ useBeacon: true });
+            });
+        },
+
+        getCurrentExerciseId() {
+            const ctx = this.getContext();
+            const raw = HelpOptionsTracking.currentExerciseId || window.current_exercise_id || ctx.firstExerciseId;
+            const parsed = parseInt(raw, 10);
+            return Number.isNaN(parsed) ? null : parsed;
+        },
+
+        getExerciseState(exerciseId) {
+            const key = String(exerciseId);
+            if (!this.exerciseStates[key]) {
+                const ctx = this.getContext();
+                const initial = (ctx.attemptsByExercise && ctx.attemptsByExercise[key]) || {};
+                this.exerciseStates[key] = {
+                    attemptCount: parseInt(initial.count, 10) || 0,
+                    lastTrackingId: initial.last_tracking_id ? parseInt(initial.last_tracking_id, 10) : null,
+                    pendingResetCount: 0
+                };
+            }
+            return this.exerciseStates[key];
+        },
+
+        onAttemptSubmitted(exerciseId, response) {
+            const state = this.getExerciseState(exerciseId);
+            if (response && response.attempts_count !== undefined) {
+                state.attemptCount = parseInt(response.attempts_count, 10) || (state.attemptCount + 1);
+            } else {
+                state.attemptCount += 1;
+            }
+            if (response && response.tracking_id) {
+                state.lastTrackingId = parseInt(response.tracking_id, 10);
+            }
+            state.pendingResetCount = 0;
+        },
+
+        enqueue(payload) {
+            const ctx = this.getContext();
+            if (!ctx.unitId) return;
+
+            this.queue.push({
+                unit_id: parseInt(ctx.unitId, 10),
+                occurred_at: new Date().toISOString(),
+                ...payload
+            });
+
+            this.scheduleFlush();
+        },
+
+        scheduleFlush() {
+            if (this.flushTimer) return;
+            this.flushTimer = setTimeout(() => {
+                this.flushTimer = null;
+                this.flush();
+            }, this.FLUSH_DELAY_MS);
+        },
+
+        flush(options = {}) {
+            const useBeacon = Boolean(options.useBeacon);
+            if (this.flushTimer) {
+                clearTimeout(this.flushTimer);
+                this.flushTimer = null;
+            }
+            if (this.queue.length === 0) {
+                return Promise.resolve();
+            }
+
+            const ctx = this.getContext();
+            if (!ctx.batchUrl || !ctx.unitId) {
+                return Promise.resolve();
+            }
+
+            const batch = this.queue.splice(0, 200);
+            const bodyObj = {
+                _token: ctx.csrfToken,
+                events: batch
+            };
+            const bodyJson = JSON.stringify(bodyObj);
+
+            if (useBeacon && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+                const blob = new Blob([bodyJson], { type: 'application/json' });
+                const sent = navigator.sendBeacon(ctx.batchUrl, blob);
+                if (!sent) {
+                    this.queue.unshift(...batch);
+                }
+                return Promise.resolve();
+            }
+
+            return fetch(ctx.batchUrl, {
+                method: 'POST',
+                credentials: 'same-origin',
+                keepalive: true,
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'X-CSRF-TOKEN': ctx.csrfToken
+                },
+                body: bodyJson
+            }).catch(() => {
+                // Reinsertar al frente si hubo corte temporal de red
+                this.queue.unshift(...batch);
+            });
+        },
+
+        recordVideoEvent(actionType, fromSeconds, toSeconds, extra = {}) {
+            const exerciseId = extra.exercise_id || this.getCurrentExerciseId();
+            const state = exerciseId ? this.getExerciseState(exerciseId) : null;
+            const attemptNumber = state ? (state.attemptCount + 1) : 1;
+
+            this.enqueue({
+                exercise_id: exerciseId || null,
+                tracking_id: null,
+                attempt_number: attemptNumber,
+                event_category: 'video',
+                event_type: actionType,
+                video_time_from: Number.isFinite(fromSeconds) ? Number(fromSeconds.toFixed(2)) : 0,
+                video_time_to: Number.isFinite(toSeconds) ? Number(toSeconds.toFixed(2)) : 0,
+                metadata: {
+                    video_id: extra.video_id || null,
+                    video_target: extra.video_target || 'unit'
+                }
+            });
+        },
+
+        recordResetEvent(exerciseId) {
+            this.stopActiveFeedback({ collapseUI: true });
+            const state = this.getExerciseState(exerciseId);
+            state.pendingResetCount += 1;
+
+            this.enqueue({
+                exercise_id: parseInt(exerciseId, 10),
+                tracking_id: null,
+                attempt_number: state.attemptCount + 1,
+                event_category: 'exercise',
+                event_type: 'reset'
+            });
+        },
+
+        findExerciseIdForQuestion(questionId) {
+            const container = document.getElementById(`question-feedback-container-${questionId}`);
+            if (container && container.dataset.exerciseId) {
+                const parsed = parseInt(container.dataset.exerciseId, 10);
+                if (!Number.isNaN(parsed) && parsed > 0) {
+                    return parsed;
+                }
+            }
+            return this.getCurrentExerciseId();
+        },
+
+        collapseQuestionFeedbackUI(questionId) {
+            const tabsList = document.getElementById(`questionFeedbackTabs-${questionId}`);
+            const tabsContent = document.getElementById(`questionFeedbackTabsContent-${questionId}`);
+
+            if (tabsList) {
+                tabsList.querySelectorAll('.feedback-tab-btn, .nav-link').forEach(btn => {
+                    btn.classList.remove('active');
+                    btn.setAttribute('aria-selected', 'false');
+                });
+            }
+            if (tabsContent) {
+                tabsContent.querySelectorAll('.tab-pane').forEach(pane => {
+                    pane.classList.remove('show', 'active');
+                });
+            }
+
+            const audio = document.getElementById(`elaborative-feedback-${questionId}`);
+            if (audio && !audio.paused) {
+                try {
+                    audio.pause();
+                } catch (e) {}
+            }
+        },
+
+        toggleFeedbackTab(questionId, type, exerciseId, buttonEl) {
+            const qid = parseInt(questionId, 10);
+            const exId = parseInt(exerciseId, 10) || this.findExerciseIdForQuestion(qid);
+            const isSameActive = this.activeFeedback &&
+                this.activeFeedback.questionId === qid &&
+                this.activeFeedback.type === type;
+
+            // Si vuelve a hacer clic en la misma pestaña abierta -> colapsarla y registrar duración
+            if (isSameActive) {
+                this.stopActiveFeedback({ collapseUI: true });
+                return;
+            }
+
+            // Cerrar cualquier otra pestaña de feedback abierta antes de abrir la nueva
+            this.stopActiveFeedback({ collapseUI: true });
+            this.collapseQuestionFeedbackUI(qid);
+
+            const targetSelector = (buttonEl && buttonEl.getAttribute('data-feedback-target')) ||
+                (type === 'knowledge' ? `#knowledge-of-correct-response-${qid}` : `#${type}-${qid}`);
+            const pane = document.querySelector(targetSelector);
+            const btn = buttonEl || document.getElementById(
+                type === 'knowledge' ? `knowledge-of-correct-response-${qid}-tab` : `${type}-${qid}-tab`
+            );
+
+            if (btn) {
+                btn.classList.add('active');
+                btn.setAttribute('aria-selected', 'true');
+            }
+            if (pane) {
+                pane.classList.add('show', 'active');
+            }
+
+            this.activeFeedback = {
+                exerciseId: exId,
+                questionId: qid,
+                type: type,
+                startedAt: Date.now()
+            };
+        },
+
+        startExerciseKnowledgeTimer(exerciseId) {
+            const exId = parseInt(exerciseId, 10);
+            if (!exId) return;
+            this.stopActiveFeedback({ collapseUI: false });
+            this.activeFeedback = {
+                exerciseId: exId,
+                questionId: null,
+                type: 'knowledge',
+                startedAt: Date.now()
+            };
+        },
+
+        stopActiveFeedback(options = {}) {
+            if (!this.activeFeedback) return;
+
+            const current = this.activeFeedback;
+            this.activeFeedback = null;
+
+            const elapsedMs = Math.max(0, Date.now() - current.startedAt);
+            const durationSeconds = Math.max(1, Math.round(elapsedMs / 1000));
+
+            if (options.collapseUI && current.questionId !== null) {
+                this.collapseQuestionFeedbackUI(current.questionId);
+            }
+
+            const state = current.exerciseId ? this.getExerciseState(current.exerciseId) : null;
+
+            if (state && state.lastTrackingId) {
+                // Asociar directamente al intento cuyo resultado/feedback está revisando el estudiante
+                this.enqueue({
+                    exercise_id: current.exerciseId,
+                    question_id: current.questionId,
+                    tracking_id: state.lastTrackingId,
+                    attempt_number: Math.max(1, state.attemptCount),
+                    event_category: 'feedback',
+                    event_type: current.type,
+                    open_count: 1,
+                    duration_seconds: durationSeconds
+                });
+            } else if (current.questionId !== null) {
+                // Respaldo si se abrió antes de existir un primer tracking_id: acumular en inputs del form
+                const countEl = document.getElementById(`${current.type}_count_${current.questionId}`);
+                const timeEl = document.getElementById(`${current.type}_time_${current.questionId}`);
+                if (countEl) {
+                    const nextCount = (parseInt(countEl.value, 10) || 0) + 1;
+                    countEl.value = String(nextCount);
+                    countEl.setAttribute('value', String(nextCount));
+                }
+                if (timeEl) {
+                    const nextTime = (parseInt(timeEl.value, 10) || 0) + durationSeconds;
+                    timeEl.value = String(nextTime);
+                    timeEl.setAttribute('value', String(nextTime));
+                }
+            }
+        }
+    };
+
+    window.InteractionTracker = InteractionTracker;
+
+    // ============================================================================
     // MÓDULO: Feedback Manager
     // ============================================================================
     const FeedbackManager = {
@@ -121,11 +458,16 @@
          * Muestra u oculta feedback
          */
         setVisibility(hidden, exerciseId, questions) {
+            if (hidden) {
+                InteractionTracker.stopActiveFeedback({ collapseUI: true });
+            }
+
             questions.forEach(question => {
                 const feedbackElement = document.getElementById(`question-feedback-container-${question.id}`);
                 if (feedbackElement) {
                     feedbackElement.hidden = hidden;
                 }
+                InteractionTracker.collapseQuestionFeedbackUI(question.id);
             });
 
             const exerciseFeedback = document.getElementById(`feedback-exercise-details-container-${exerciseId}`);
@@ -140,7 +482,7 @@
         },
 
         /**
-         * Muestra feedback correcto
+         * Muestra feedback correcto (con pestañas de feedback colapsadas hasta el clic del estudiante)
          */
         showCorrect(questionId) {
             const correct = document.getElementById(`question-${questionId}-feedback-correct`);
@@ -150,20 +492,19 @@
             if (wrong) wrong.hidden = true;
             if (notSure) notSure.hidden = true;
 
-            // Cuando la respuesta es correcta: ocultar explanatory y knowledge, activar elaborative
+            // Cuando la respuesta es correcta: ocultar explanatory y knowledge, dejar elaborative disponible sin pre-abrir
             const explanatoryBtn = document.getElementById(`explanatory-${questionId}-tab`);
             const knowledgeBtn   = document.getElementById(`knowledge-of-correct-response-${questionId}-tab`);
             const elaborativeBtn = document.getElementById(`elaborative-${questionId}-tab`);
             if (explanatoryBtn) explanatoryBtn.closest('li').hidden = true;
             if (knowledgeBtn)   knowledgeBtn.closest('li').hidden = true;
-            if (elaborativeBtn) {
-                elaborativeBtn.closest('li').hidden = false;
-                bootstrap.Tab.getOrCreateInstance(elaborativeBtn).show();
-            }
+            if (elaborativeBtn) elaborativeBtn.closest('li').hidden = false;
+
+            InteractionTracker.collapseQuestionFeedbackUI(questionId);
         },
 
         /**
-         * Muestra feedback incorrecto
+         * Muestra feedback incorrecto (con pestañas de feedback colapsadas hasta el clic del estudiante)
          */
         showWrong(questionId) {
             const correct = document.getElementById(`question-${questionId}-feedback-correct`);
@@ -173,17 +514,13 @@
             if (wrong) wrong.hidden = false;
             if (notSure) notSure.hidden = true;
 
-            // Restaurar tabs explanatory y knowledge (ocultos por showCorrect)
+            // Restaurar tabs explanatory y knowledge (ocultos por showCorrect), sin pre-abrir ninguna pestaña
             const explanatoryBtn = document.getElementById(`explanatory-${questionId}-tab`);
             const knowledgeBtn   = document.getElementById(`knowledge-of-correct-response-${questionId}-tab`);
             if (explanatoryBtn) explanatoryBtn.closest('li').hidden = false;
             if (knowledgeBtn)   knowledgeBtn.closest('li').hidden = false;
 
-            // Activar la tab de mayor prioridad (directive > elaborative > explanatory > knowledge)
-            const directiveBtn = document.getElementById(`directive-${questionId}-tab`);
-            const elaborativeBtn = document.getElementById(`elaborative-${questionId}-tab`);
-            const firstTab = directiveBtn || elaborativeBtn || explanatoryBtn || knowledgeBtn;
-            if (firstTab) bootstrap.Tab.getOrCreateInstance(firstTab).show();
+            InteractionTracker.collapseQuestionFeedbackUI(questionId);
         },
 
         /**
@@ -202,6 +539,8 @@
             const knowledgeBtn   = document.getElementById(`knowledge-of-correct-response-${questionId}-tab`);
             if (explanatoryBtn) explanatoryBtn.closest('li').hidden = false;
             if (knowledgeBtn)   knowledgeBtn.closest('li').hidden = false;
+
+            InteractionTracker.collapseQuestionFeedbackUI(questionId);
         },
 
         /**
@@ -299,11 +638,17 @@
         },
 
         /**
-         * Reinicia contadores de feedback interactions
+         * Reinicia contadores y tiempos de feedback interactions en el formulario
          */
         resetFeedbackInteractions(exerciseId) {
-            const items = document.getElementsByClassName(`feedback_interactions_count_${exerciseId}`);
-            Array.from(items).forEach(item => {
+            const counts = document.getElementsByClassName(`feedback_interactions_count_${exerciseId}`);
+            Array.from(counts).forEach(item => {
+                item.value = '0';
+                item.setAttribute('value', '0');
+            });
+            const times = document.getElementsByClassName(`feedback_interactions_time_${exerciseId}`);
+            Array.from(times).forEach(item => {
+                item.value = '0';
                 item.setAttribute('value', '0');
             });
         },
@@ -335,6 +680,7 @@
 
                 // Count input
                 const countInput = StudentUtils.createElement('input', {
+                    'class': 'js-dynamic-tracking-input',
                     'name': mapping.count,
                     'value': data.count || 0,
                     'hidden': true
@@ -343,6 +689,7 @@
 
                 // Time input: backend espera segundos (integer), no formato HH:MM:SS
                 const timeInput = StudentUtils.createElement('input', {
+                    'class': 'js-dynamic-tracking-input',
                     'name': mapping.time,
                     'value': Math.round((data.totalTime || 0) / 1000),
                     'hidden': true
@@ -376,8 +723,10 @@
                 });
 
                 // Procesar alternativas seleccionadas
+                let hasSelection = false;
                 Array.from(alternatives).forEach(alternative => {
                     if (alternative.checked) {
+                        hasSelection = true;
                         const isCorrect = question.correct_answer == alternative.value;
                         const responseText = alternative.value || alternative.parentNode.children[1]?.innerHTML?.trim() || '';
                         const isNotSure = responseText.toLowerCase().includes("i'm not sure") || 
@@ -417,6 +766,16 @@
                         }
                     }
                 });
+
+                if (!hasSelection) {
+                    responses.push({
+                        id: String(question.id),
+                        response: ''
+                    });
+                    if (shouldShowFeedback) {
+                        FeedbackManager.showWrong(question.id);
+                    }
+                }
             });
 
             const wrongQuestions = questions.length - correctQuestions;
@@ -513,12 +872,6 @@
                 exerciseFeedback.hidden = false;
             }
 
-            // Deshabilitar botón de intentar de nuevo
-            const tryAgainBtn = document.querySelector(`[onclick*="resetExercise(${exercise.id}"]`);
-            if (tryAgainBtn) {
-                tryAgainBtn.disabled = true;
-            }
-
             return {
                 correct: correctQuestions,
                 wrong: wrongQuestions,
@@ -586,6 +939,11 @@
                         response: String(selected.value)
                     });
                     answeredCount++;
+                } else {
+                    responses.push({
+                        id: String(question.id),
+                        response: ''
+                    });
                 }
             });
 
@@ -739,28 +1097,53 @@
                     answers = { responses: [] };
             }
 
+            const form = document.getElementById(`${type}_form_${exercise.id}`);
+            if (form) {
+                // Limpiar inputs ocultos dinámicos de intentos anteriores para evitar acumulación
+                form.querySelectorAll('.js-dynamic-tracking-input').forEach(el => el.remove());
+            }
+
             // Agregar valores de tracking
             HelpOptionsTracking.appendToForm(exercise.id, type);
 
             // Calcular y agregar tiempo
             const timeSpent = ExerciseTimer.getElapsedTime();
-            const form = document.getElementById(`${type}_form_${exercise.id}`);
             
             if (!form) return answers;
 
             // Agregar tiempo siempre
             const timeInput = StudentUtils.createElement('input', {
+                'class': 'js-dynamic-tracking-input',
                 'name': 'time',
                 'value': timeSpent,
                 'hidden': true
             });
             form.appendChild(timeInput);
 
+            // Agregar acción de envío (check vs try_again) y conteo de resets previos
+            const exState = InteractionTracker.getExerciseState(exercise.id);
+            const submitActionInput = StudentUtils.createElement('input', {
+                'class': 'js-dynamic-tracking-input',
+                'name': 'submit_action',
+                'value': exState.nextSubmitAction || (exState.attemptCount > 0 ? 'try_again' : 'check'),
+                'hidden': true
+            });
+            form.appendChild(submitActionInput);
+
+            const resetCountInput = StudentUtils.createElement('input', {
+                'class': 'js-dynamic-tracking-input',
+                'name': 'reset_count',
+                'value': String(exState.pendingResetCount || 0),
+                'hidden': true
+            });
+            form.appendChild(resetCountInput);
+
             // Agregar correctas e incorrectas si corresponde
             const shouldIncludeCounts = type !== 'open_ended' && answers.correct !== undefined;
 
             if (shouldIncludeCounts && answers.correct !== undefined) {
                 const correctInput = StudentUtils.createElement('input', {
+                    'class': 'js-dynamic-tracking-input',
                     'name': 'correct',
                     'value': String(answers.correct),
                     'hidden': true
@@ -768,6 +1151,7 @@
                 form.appendChild(correctInput);
 
                 const wrongInput = StudentUtils.createElement('input', {
+                    'class': 'js-dynamic-tracking-input',
                     'name': 'wrong',
                     'value': String(answers.wrong),
                     'hidden': true
@@ -779,6 +1163,7 @@
             if (type !== 'form' && answers.responses && answers.responses.length > 0) {
                 answers.responses.forEach(item => {
                     const responseInput = StudentUtils.createElement('input', {
+                        'class': 'js-dynamic-tracking-input',
                         'name': `responses[${item.id}]`,
                         'value': item.response,
                         'hidden': true
@@ -854,18 +1239,21 @@
                 'data-bs-dismiss': 'modal'
             }, 'Check results');
 
-            const statusButton = StudentUtils.createElement('button', {
-                'class': 'text-center btn btn-primary btn-sm',
-                'type': 'button'
-            });
-
-            const buttonText = type === 'section' ? 'Next stage' : `Next ${type}`;
-            statusButton.innerHTML = buttonText;
-            statusButton.setAttribute('onclick', `goTo('${url}', '${type}', '${currentExerciseUrl}')`);
+            const hasNextUrl = typeof url === 'string' && url.trim() !== '';
 
             // Construir estructura
             buttonContainer.appendChild(cancelButton);
-            buttonContainer.appendChild(statusButton);
+            if (hasNextUrl) {
+                const statusButton = StudentUtils.createElement('button', {
+                    'class': 'text-center btn btn-primary btn-sm',
+                    'type': 'button'
+                });
+
+                const buttonText = type === 'section' ? 'Next stage' : `Next ${type}`;
+                statusButton.innerHTML = buttonText;
+                statusButton.setAttribute('onclick', `goTo('${url}', '${type}', '${currentExerciseUrl}')`);
+                buttonContainer.appendChild(statusButton);
+            }
             messageContainer.appendChild(messageText);
             messageContainer.appendChild(statusText);
             messageContainer.appendChild(buttonContainer);
@@ -922,10 +1310,14 @@
          * Cambia a una sección específica
          */
         switchToSection(sectionId) {
-            const wantedTabButton = document.querySelector(`button#${sectionId}-tab`);
+            if (!sectionId || typeof sectionId !== 'string' || sectionId.trim() === '') {
+                return;
+            }
+
+            const wantedTabButton = document.getElementById(`${sectionId}-tab`);
             const activeTabButton = document.querySelector(`button.section-btn.active`);
 
-            const wantedTabPane = document.querySelector(`div#${sectionId}`);
+            const wantedTabPane = document.getElementById(sectionId);
             const activeTabPane = document.querySelector(`div.section-pane.active`);
 
             if (activeTabButton && wantedTabButton) {
@@ -947,11 +1339,15 @@
          * Cambia a un ejercicio específico
          */
         switchToExercise(exerciseId, currentExerciseId) {
-            const wantedTabButton = document.querySelector(`button#${exerciseId}-tab`);
-            const activeTabButton = document.querySelector(`button#${currentExerciseId}-tab`);
+            if (!exerciseId || typeof exerciseId !== 'string' || exerciseId.trim() === '') {
+                return;
+            }
 
-            const wantedTabPane = document.querySelector(`div#${exerciseId}`);
-            const activeTabPane = document.querySelector(`div#${currentExerciseId}`);
+            const wantedTabButton = document.getElementById(`${exerciseId}-tab`);
+            const activeTabButton = currentExerciseId ? document.getElementById(`${currentExerciseId}-tab`) : null;
+
+            const wantedTabPane = document.getElementById(exerciseId);
+            const activeTabPane = currentExerciseId ? document.getElementById(currentExerciseId) : null;
 
             if (activeTabButton && wantedTabButton) {
                 activeTabButton.classList.remove('active');
@@ -977,38 +1373,86 @@
          * Maneja el envío del formulario de ejercicio
          */
         handleSubmit(exercise, questions, type, exerciseId, userId, route) {
-            // Obtener datos de respuesta (excepto voice_recognition)
-            if (type !== 'voice_recognition') {
+            if (typeof event !== 'undefined' && event && typeof event.preventDefault === 'function') {
+                event.preventDefault();
+            }
+
+            // Cerrar cualquier cronómetro de feedback abierto antes del envío
+            InteractionTracker.stopActiveFeedback({ collapseUI: true });
+
+            // Preparar campos para voice_recognition si aplica
+            if (type === 'voice_recognition') {
+                const vrForm = document.getElementById(`voice_recognition_form_${exerciseId}`);
+                const exState = InteractionTracker.getExerciseState(exerciseId);
+                if (vrForm) {
+                    vrForm.querySelectorAll('.js-dynamic-tracking-input').forEach(el => el.remove());
+                    vrForm.appendChild(StudentUtils.createElement('input', {
+                        'class': 'js-dynamic-tracking-input',
+                        'name': 'submit_action',
+                        'value': exState.nextSubmitAction || (exState.attemptCount > 0 ? 'try_again' : 'check'),
+                        'hidden': true
+                    }));
+                    vrForm.appendChild(StudentUtils.createElement('input', {
+                        'class': 'js-dynamic-tracking-input',
+                        'name': 'reset_count',
+                        'value': String(exState.pendingResetCount || 0),
+                        'hidden': true
+                    }));
+                }
+            } else {
                 ResponseDataHandler.getResponseData(questions, exercise, type);
             }
 
-            event.preventDefault();
+            const serializedData = $(`#${type}_form_${exerciseId}`).serialize();
 
-            // Enviar formulario vía AJAX
-            $.ajax({
-                url: route,
-                type: 'POST',
-                data: $(`#${type}_form_${exerciseId}`).serialize(),
-                dataType: 'json',
-                success: (response) => {
-                    const currentExerciseUrl = `${type}${exercise.id}`;
-                    if (type === 'voice_recognition') {
+            // Flush de eventos previos en cola (video / reset / feedback) antes de registrar el intento
+            InteractionTracker.flush().finally(() => {
+                $.ajax({
+                    url: route,
+                    type: 'POST',
+                    data: serializedData,
+                    dataType: 'json',
+                    success: (response) => {
+                        InteractionTracker.onAttemptSubmitted(exerciseId, response);
+
+                        // Reiniciar contadores delta y timer para el siguiente intento
+                        HelpOptionsTracking.reset();
+                        HelpOptionsTracking.resetFeedbackInteractions(exerciseId);
+                        ExerciseTimer.start();
+
+                        // Marcar ejercicio completado en la barra lateral
                         const sidebarBtn = document.querySelector(`[data-exercise-id="${exerciseId}"]`);
                         if (sidebarBtn && !sidebarBtn.textContent.includes('✅')) {
                             sidebarBtn.textContent = sidebarBtn.textContent.trim() + ' ✅';
                         }
+
+                        // En Dictation Cloze tras 3 intentos: revelar imagen de respuestas correctas e iniciar timer
+                        if (type === 'fill_in_the_gaps' && exerciseSubtypeNum(exercise) === 1 && response.attempts_count && response.attempts_count >= 3) {
+                            const knowledgeFeedback = document.getElementById(`dictation-cloze-knowledge-feedback-${exerciseId}`);
+                            if (knowledgeFeedback && knowledgeFeedback.style.display === 'none') {
+                                knowledgeFeedback.style.display = 'block';
+                                InteractionTracker.startExerciseKnowledgeTimer(exerciseId);
+                            }
+                        }
+
+                        // Actualizar barras de progreso individual y grupal
+                        if (response.unit_progress !== undefined && typeof window.updateUnitProgress === 'function') {
+                            window.updateUnitProgress(response.unit_progress, response.completed_count, response.total_exercises);
+                        }
+
+                        const currentExerciseUrl = `${type}${exercise.id}`;
+                        ModalHandler.presentExerciseCompletion(
+                            response.feedback_message,
+                            response.status_message,
+                            response.navigation_url,
+                            response.navigation_type,
+                            currentExerciseUrl
+                        );
+                    },
+                    error: (response) => {
+                        console.error('Error submitting exercise:', response);
                     }
-                    ModalHandler.presentExerciseCompletion(
-                        response.feedback_message,
-                        response.status_message,
-                        response.navigation_url,
-                        response.navigation_type,
-                        currentExerciseUrl
-                    );
-                },
-                error: (response) => {
-                    console.error('Error submitting exercise:', response);
-                }
+                });
             });
         }
     };
@@ -1070,7 +1514,10 @@
     };
 
     // Tracking
+    window.InteractionTracker = InteractionTracker;
+
     window.onHelpOptionClicked = function(type) {
+        InteractionTracker.stopActiveFeedback({ collapseUI: false });
         HelpOptionsTracking.onOpened(type);
     };
 
@@ -1079,13 +1526,21 @@
     };
 
     window.setCurrentExercise = function(exerciseId) {
-        HelpOptionsTracking.currentExerciseId = exerciseId;
-        console.log(`Current exercise id: ${exerciseId}`);
+        const parsed = parseInt(exerciseId, 10);
+        HelpOptionsTracking.currentExerciseId = Number.isNaN(parsed) ? exerciseId : parsed;
+        window.current_exercise_id = HelpOptionsTracking.currentExerciseId;
     };
 
     window.onExerciseClicked = function(exerciseId) {
+        InteractionTracker.stopActiveFeedback({ collapseUI: true });
+        InteractionTracker.flush();
         HelpOptionsTracking.initExercise(exerciseId);
+        window.current_exercise_id = parseInt(exerciseId, 10) || exerciseId;
         ExerciseTimer.start();
+    };
+
+    window.onFeedbackButtonPressed = function(questionId, type, exerciseId, buttonEl) {
+        InteractionTracker.toggleFeedbackTab(questionId, type, exerciseId, buttonEl);
     };
 
     window.appendTrackingValues = function(exerciseId, type) {
@@ -1102,6 +1557,8 @@
     };
 
     window.goTo = function(uri, type, currentExerciseUrl) {
+        InteractionTracker.stopActiveFeedback({ collapseUI: true });
+        InteractionTracker.flush();
         NavigationHandler.goTo(uri, type, currentExerciseUrl);
     };
 
@@ -1112,20 +1569,29 @@
 
     window.resetMorphSubmitButton = function(exerciseId) {
         const btn = document.getElementById('exercise-' + exerciseId + '-check-btn');
+        const state = InteractionTracker.getExerciseState(exerciseId);
+        // Si ya existe al menos un intento enviado, conservar "Try again" para que el reintento quede bien rotulado
         if (btn && btn.getAttribute('data-can-morph') === '1') {
-            btn.textContent = 'Check';
+            btn.textContent = state.attemptCount > 0 ? 'Try again' : 'Check';
         }
     };
 
     window.exerciseSubmitClick = function(button, exercise, questions, type, exerciseId, userId, route) {
+        const state = InteractionTracker.getExerciseState(exerciseId);
+        const label = button ? String(button.textContent).trim().toLowerCase() : '';
+        state.nextSubmitAction = (state.attemptCount > 0 || label === 'try again') ? 'try_again' : 'check';
+
         checkAction(exercise, questions, type, exerciseId, userId, route);
-        if (button && button.getAttribute('data-can-morph') === '1' && String(button.textContent).trim() === 'Check') {
+
+        if (button && button.getAttribute('data-can-morph') === '1') {
             button.textContent = 'Try again';
         }
     };
 
     // Reset
     window.resetExercise = function(exerciseId, questions, exerciseType) {
+        // Registrar el clic en Reset sin borrar el feedback ya acumulado
+        InteractionTracker.recordResetEvent(exerciseId);
         // Si no se proporciona el tipo, intentar detectarlo o usar múltiple choice por defecto
         if (!exerciseType) {
             // Intentar detectar por elementos presentes
@@ -1285,8 +1751,9 @@
         }
     };
 
-    // Inicializar timer cuando se carga la página
+    // Inicializar timer y tracker cuando se carga la página
     document.addEventListener('DOMContentLoaded', function() {
+        InteractionTracker.init();
         ExerciseTimer.start();
 
         // Capturar cierre de help options por Escape u otros medios (no solo click en X)

@@ -459,6 +459,29 @@ class TrackingExportContext
     }
 
     /**
+     * Segundos acumulados interactuando con cada tipo de feedback.
+     *
+     * @param  iterable<int>  $exerciseIds
+     * @return array<string,int>
+     */
+    public function feedbackTimeTotals(int $userId, iterable $exerciseIds): array
+    {
+        $totals = array_fill_keys(array_keys(self::FEEDBACK_TYPES), 0);
+
+        foreach ($this->attemptsForExercises($userId, $exerciseIds) as $attempt) {
+            foreach ($attempt->feedbackTime as $feedbackType => $seconds) {
+                if (! isset($totals[$feedbackType])) {
+                    continue;
+                }
+
+                $totals[$feedbackType] += $seconds;
+            }
+        }
+
+        return $totals;
+    }
+
+    /**
      * Segundos acumulados por el estudiante en toda la plataforma, incluyendo
      * ejercicios de unidades que ya no están asignadas a su grupo.
      */
@@ -669,7 +692,7 @@ class TrackingExportContext
             ])
                 ->with([
                     'helpUsage:id,tracking_id,help_type,open_count,time_spent_seconds',
-                    'feedbackUsage:id,tracking_id,feedback_type,open_count',
+                    'feedbackUsage:id,tracking_id,feedback_type,open_count,time_spent_seconds',
                     'userResponses:id,tracking_id,question_id,response',
                 ])
                 ->whereIn('user_id', $this->userIds)

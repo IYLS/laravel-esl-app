@@ -16,19 +16,27 @@ class Tracking extends Model
     protected $table = 'tracking';
     protected $fillable = [
         'intent_number',
+        'submit_action',
+        'reset_count',
         'time_spent_in_seconds',
         'correct_answers',
-        'wrong_ansers'
+        'wrong_ansers',
+        'wrong_answers',
+        'exercise_id',
+        'unit_id',
+        'user_id',
     ];
 
     public $timestamps = true;
     public $incrementing = true;
 
     public function userResponses() { return $this->hasMany(UserResponse::class); }
-    public function exercise() { return $this->belongsTo(Exercise::class); } 
+    public function exercise() { return $this->belongsTo(Exercise::class); }
+    public function unit() { return $this->belongsTo(Unit::class); }
     public function user() { return $this->belongsTo(User::class); }
     public function helpUsage() { return $this->hasMany(TrackingHelpUsage::class); }
     public function feedbackUsage() { return $this->hasMany(TrackingFeedbackUsage::class); }
+    public function interactionEvents() { return $this->hasMany(StudentInteractionEvent::class, 'tracking_id'); }
 
     /**
      * Formatea el tiempo en segundos a formato legible (04h 30m 23s)

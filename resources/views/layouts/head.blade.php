@@ -17,7 +17,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 
 {{-- Preload de recursos críticos --}}
-<link rel="preload" href="https://cdn.jsdelivr.net/npm/bootstrap@5.0.2/dist/css/bootstrap.min.css" as="style" crossorigin>
+<link rel="preload" href="https://cdn.jsdelivr.net/npm/bootstrap@5.0.2/dist/css/bootstrap.min.css" as="style" integrity="sha384-EVSTQN3/azprG1Anm3QDgpJLIm9Nao0Yz1ztcQTwFspd3yD65VohhpuuCOmLASjC" crossorigin="anonymous">
 <link rel="preload" href="{{ asset('/css/app.css') }}?v={{ filemtime(public_path('css/app.css')) }}" as="style">
 
 {{-- Styles (Bootstrap bloqueante para evitar FOUC; app.css crítico) --}}
@@ -34,9 +34,11 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" media="print" onload="this.media='all'">
 <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200"></noscript>
 
-{{-- jQuery UI CSS: no bloqueante (solo para modales draggable) --}}
+{{-- jQuery UI CSS: cargar solo si existe el asset local --}}
+@if(file_exists(public_path('jquery/jquery-ui.min.css')))
 <link rel="stylesheet" href="{{ asset('jquery/jquery-ui.min.css') }}" media="print" onload="this.media='all'">
 <noscript><link rel="stylesheet" href="{{ asset('jquery/jquery-ui.min.css') }}"></noscript>
+@endif
 
 <link rel="stylesheet" href="{{ asset('/css/app.css') }}?v={{ filemtime(public_path('css/app.css')) }}">
 @yield('style')

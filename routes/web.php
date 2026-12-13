@@ -67,6 +67,9 @@ Route::get('/student/level_selection', [StudentController::class, 'level_selecti
 Route::post('/student/select/unit', [StudentController::class, 'select'])->name('student.select');
 Route::get('/student/dashboard/{unit}', [StudentController::class, 'show'])->name('student.show');
 Route::get('/student/dashboard/{unit}/group-progress', [StudentController::class, 'groupProgress'])->name('student.group_progress');
+Route::post('/student/interactions/batch', [TrackingController::class, 'storeInteractionsBatch'])
+    ->middleware('student')
+    ->name('student.interactions.batch');
 
 // Leaderboard Routes
 Route::get('/leaderboard', [LeaderboardController::class, 'index'])->name('leaderboard.index');

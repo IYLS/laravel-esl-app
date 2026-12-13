@@ -11,6 +11,7 @@
                 <tr>
                     <th>Feedback Type</th>
                     <th>Interactions Count</th>
+                    <th>Time Spent</th>
                 </tr>
             </thead>
             <tbody>
@@ -18,6 +19,7 @@
                     <tr>
                         <td><strong>{{ $feedbackUsageItem->feedback_type }}</strong></td>
                         <td>{{ $feedbackUsageItem->open_count }}</td>
+                        <td>{{ $feedbackUsageItem->formatted_time }}</td>
                     </tr>
                 @endforeach
             </tbody>

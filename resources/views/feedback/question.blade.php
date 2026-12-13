@@ -1,7 +1,8 @@
 @php
     $feedbacks = $feedbacks ?? collect();
+    $exerciseId = isset($e) && isset($e->id) ? (int) $e->id : (int) ($question->exercise_id ?? 0);
 @endphp
-<div class="m-1 ps-1 pe-1 border rounded question-feedback" id="question-feedback-container-{{ $question->id }}" hidden>
+<div class="m-1 ps-1 pe-1 border rounded question-feedback" id="question-feedback-container-{{ $question->id }}" data-exercise-id="{{ $exerciseId }}" data-question-id="{{ $question->id }}" hidden>
     <div class="row">
         <p class="p-3 text-success" id="question-{{ $question->id }}-feedback-correct" hidden>✅</p>
         <p class="p-3 text-danger" id="question-{{ $question->id }}-feedback-wrong" hidden>❌</p>
@@ -9,45 +10,31 @@
     </div>
 
     @php
-
-    $directive = false;
-    $explanatory = false;
-    $elaborative = false;
-    $knowledge = false;
-
-    if($feedbacks->where('feedback_type_id', 3)->first() != null) $elaborative = true;
-    if($feedbacks->where('feedback_type_id', 6)->first() != null) $directive = true;
-    if($feedbacks->where('feedback_type_id', 7)->first() != null) $knowledge = true;
-    if($feedbacks->where('feedback_type_id', 5)->first() != null) $explanatory = true;
-
-    $first = "";
-    if($directive) {
-        $first = "directive";
-    } else if($elaborative) {
-        $first = "elaborative";
-    } else if($explanatory) {
-        $first = "explanatory";
-    } else if($knowledge) {
-        $first = "knowledge";
-    }
-
+        $directive = $feedbacks->where('feedback_type_id', 6)->first() != null;
+        $elaborative = $feedbacks->where('feedback_type_id', 3)->first() != null;
+        $explanatory = $feedbacks->where('feedback_type_id', 5)->first() != null;
+        $knowledge = $feedbacks->where('feedback_type_id', 7)->first() != null;
     @endphp
 
     @if($feedbacks->isNotEmpty())
-        <ul class="nav nav-tabs" id="questionFeedbackTabs-{{ $question->id }}" role="tablist">
+        <ul class="nav nav-tabs question-feedback-tabs" id="questionFeedbackTabs-{{ $question->id }}" role="tablist">
 
             @if($directive)
                 {{-- Directive --}}
                 <li class="nav-item" role="presentation">
                     <button
                         type="button"
-                        class="nav-link @if($first == 'directive') active @endif"
+                        class="nav-link feedback-tab-btn"
                         id="directive-{{ $question->id }}-tab"
-                        data-bs-toggle="tab"
-                        data-bs-target="#directive-{{ $question->id }}"
+                        data-feedback-target="#directive-{{ $question->id }}"
+                        data-exercise-id="{{ $exerciseId }}"
+                        data-question-id="{{ $question->id }}"
+                        data-feedback-type="directive"
                         aria-controls="directive-{{ $question->id }}"
+                        aria-selected="false"
                         role="tab"
-                        onclick="onFeedbackButtonPressed({{ json_encode($question->id) }}, 'directive');"
+                        title="Directive feedback"
+                        onclick="onFeedbackButtonPressed({{ json_encode($question->id) }}, 'directive', {{ json_encode($exerciseId) }}, this);"
                     >
                         🧭
                     </button>
@@ -59,18 +46,21 @@
                 <li class="nav-item" role="presentation">
                     <button
                         type="button"
-                        class="nav-link @if($first == 'elaborative') active @endif"
+                        class="nav-link feedback-tab-btn"
                         id="elaborative-{{ $question->id }}-tab"
-                        data-bs-toggle="tab"
-                        data-bs-target="#elaborative-{{ $question->id }}"
+                        data-feedback-target="#elaborative-{{ $question->id }}"
+                        data-exercise-id="{{ $exerciseId }}"
+                        data-question-id="{{ $question->id }}"
+                        data-feedback-type="elaborative"
                         aria-controls="elaborative-{{ $question->id }}"
+                        aria-selected="false"
                         role="tab"
-                        onclick="onFeedbackButtonPressed({{ json_encode($question->id) }}, 'elaborative');"
+                        title="Elaborative feedback"
+                        onclick="onFeedbackButtonPressed({{ json_encode($question->id) }}, 'elaborative', {{ json_encode($exerciseId) }}, this);"
                     >
                         🔈
                     </button>
                 </li>
-
             @endif
 
             @if($explanatory)
@@ -78,13 +68,17 @@
                 <li class="nav-item show-on-incorrect-{{ $question->id }}" role="presentation">
                     <button
                         type="button"
-                        class="nav-link @if($first == 'explanatory') active @endif"
+                        class="nav-link feedback-tab-btn"
                         id="explanatory-{{ $question->id }}-tab"
-                        data-bs-toggle="tab"
-                        data-bs-target="#explanatory-{{ $question->id }}"
+                        data-feedback-target="#explanatory-{{ $question->id }}"
+                        data-exercise-id="{{ $exerciseId }}"
+                        data-question-id="{{ $question->id }}"
+                        data-feedback-type="explanatory"
                         aria-controls="explanatory-{{ $question->id }}"
+                        aria-selected="false"
                         role="tab"
-                        onclick="onFeedbackButtonPressed({{ json_encode($question->id) }}, 'explanatory');"
+                        title="Explanatory feedback"
+                        onclick="onFeedbackButtonPressed({{ json_encode($question->id) }}, 'explanatory', {{ json_encode($exerciseId) }}, this);"
                     >
                         ❓
                     </button>
@@ -96,13 +90,17 @@
                 <li class="nav-item" role="presentation">
                     <button
                         type="button"
-                        class="nav-link @if($first == 'knowledge') active @endif"
+                        class="nav-link feedback-tab-btn"
                         id="knowledge-of-correct-response-{{ $question->id }}-tab"
-                        data-bs-toggle="tab"
-                        data-bs-target="#knowledge-of-correct-response-{{ $question->id }}"
+                        data-feedback-target="#knowledge-of-correct-response-{{ $question->id }}"
+                        data-exercise-id="{{ $exerciseId }}"
+                        data-question-id="{{ $question->id }}"
+                        data-feedback-type="knowledge"
                         aria-controls="knowledge-of-correct-response-{{ $question->id }}"
+                        aria-selected="false"
                         role="tab"
-                        onclick="onFeedbackButtonPressed({{ json_encode($question->id) }}, 'knowledge');"
+                        title="Knowledge of correct response"
+                        onclick="onFeedbackButtonPressed({{ json_encode($question->id) }}, 'knowledge', {{ json_encode($exerciseId) }}, this);"
                     >
                         ✅
                     </button>
@@ -112,7 +110,7 @@
         </ul>
 
         <div class="tab-content" id="questionFeedbackTabsContent-{{ $question->id }}">
-            <div class="tab-pane p-3 fade @if($first == 'directive') show active @endif" id="directive-{{ $question->id }}" role="tabpanel" aria-labelledby="directive-{{ $question->id }}-tab">
+            <div class="tab-pane p-3 fade" id="directive-{{ $question->id }}" role="tabpanel" aria-labelledby="directive-{{ $question->id }}-tab">
                 {{-- Directive --}}
                 @if($feedbacks->where('feedback_type_id', 6)->first() != null)
                     <p class="text-secondary mb-1 mt-1"><small>Directive feedback</small></p>
@@ -120,7 +118,7 @@
                 @endif
             </div>
 
-            <div class="tab-pane p-3 fade @if($first == 'explanatory') show active @endif" id="explanatory-{{ $question->id }}" role="tabpanel" aria-labelledby="explanatory-{{ $question->id }}-tab">
+            <div class="tab-pane p-3 fade" id="explanatory-{{ $question->id }}" role="tabpanel" aria-labelledby="explanatory-{{ $question->id }}-tab">
                 {{-- Explanatory --}}
                 @if($feedbacks->where('feedback_type_id', 5)->first() != null)
                     <p class="text-secondary mb-1 mt-1"><small>Explanatory feedback</small></p>
@@ -139,7 +137,7 @@
                 @endif
             </div>
 
-            <div class="tab-pane p-3 fade @if($first == 'knowledge') show active @endif" id="knowledge-of-correct-response-{{ $question->id }}" role="tabpanel" aria-labelledby="knowledge-of-correct-response-{{ $question->id }}-tab">
+            <div class="tab-pane p-3 fade" id="knowledge-of-correct-response-{{ $question->id }}" role="tabpanel" aria-labelledby="knowledge-of-correct-response-{{ $question->id }}-tab">
                 {{-- Knowledge of correct response --}}
                 @if($feedbacks->where('feedback_type_id', 7)->first() != null)
                     <div class="mt-2">
@@ -149,12 +147,12 @@
                 @endif
             </div>
 
-            <div class="tab-pane p-3 fade @if($first == 'elaborative') show active @endif" id="elaborative-{{ $question->id }}" role="tabpanel" aria-labelledby="elaborative-{{ $question->id }}-tab">
+            <div class="tab-pane p-3 fade" id="elaborative-{{ $question->id }}" role="tabpanel" aria-labelledby="elaborative-{{ $question->id }}-tab">
                 {{-- Elaborative --}}
                 @if($feedbacks->where('feedback_type_id', 3)->first() != null)
                     <div class="mt-2">
                         <p class="text-secondary mb-1 mt-1"><small>Elaborative feedback</small></p>
-                        <audio id="elaborative-feedback-{{ $question->id }}" controls class="show-on-incorrect-{{ $question->id }}">
+                        <audio id="elaborative-feedback-{{ $question->id }}" data-exercise-id="{{ $exerciseId }}" data-question-id="{{ $question->id }}" controls class="show-on-incorrect-{{ $question->id }}">
                             <source src="{{ asset('storage/files/'.$feedbacks->where('feedback_type_id', 3)->first()->audio_name) }}" type="audio/mpeg">
                         </audio>
                     </div>
@@ -165,17 +163,28 @@
     @endif
 </div>
 
-{{-- Feedback interactions --}}
-<input type="text" value="0" class="feedback_interactions_count_{{ $e->id }}" id="directive_count_{{ $question->id }}" name="directive[{{ $question->id }}]" hidden>
-<input type="text" value="0" class="feedback_interactions_count_{{ $e->id }}" id="elaborative_count_{{ $question->id }}" name="elaborative[{{ $question->id }}]" hidden>
-<input type="text" value="0" class="feedback_interactions_count_{{ $e->id }}" id="explanatory_count_{{ $question->id }}" name="explanatory[{{ $question->id }}]" hidden>
-<input type="text" value="0" class="feedback_interactions_count_{{ $e->id }}" id="knowledge_count_{{ $question->id }}" name="knowledge[{{ $question->id }}]" hidden>
+{{-- Feedback interactions (conteo y segundos acumulados) --}}
+<input type="text" value="0" class="feedback_interactions_count_{{ $exerciseId }}" id="directive_count_{{ $question->id }}" name="directive[{{ $question->id }}]" hidden>
+<input type="text" value="0" class="feedback_interactions_count_{{ $exerciseId }}" id="elaborative_count_{{ $question->id }}" name="elaborative[{{ $question->id }}]" hidden>
+<input type="text" value="0" class="feedback_interactions_count_{{ $exerciseId }}" id="explanatory_count_{{ $question->id }}" name="explanatory[{{ $question->id }}]" hidden>
+<input type="text" value="0" class="feedback_interactions_count_{{ $exerciseId }}" id="knowledge_count_{{ $question->id }}" name="knowledge[{{ $question->id }}]" hidden>
 
+<input type="text" value="0" class="feedback_interactions_time_{{ $exerciseId }}" id="directive_time_{{ $question->id }}" name="directive_time[{{ $question->id }}]" hidden>
+<input type="text" value="0" class="feedback_interactions_time_{{ $exerciseId }}" id="elaborative_time_{{ $question->id }}" name="elaborative_time[{{ $question->id }}]" hidden>
+<input type="text" value="0" class="feedback_interactions_time_{{ $exerciseId }}" id="explanatory_time_{{ $question->id }}" name="explanatory_time[{{ $question->id }}]" hidden>
+<input type="text" value="0" class="feedback_interactions_time_{{ $exerciseId }}" id="knowledge_time_{{ $question->id }}" name="knowledge_time[{{ $question->id }}]" hidden>
+
+@once
 <script>
-    function onFeedbackButtonPressed(question_id, type) {
-        var item = document.getElementById(`${type}_count_${question_id}`);
-        var new_value = parseInt(item.value) + 1;
-
-        item.setAttribute('value', `${new_value}`);
+    if (typeof window.onFeedbackButtonPressed !== 'function') {
+        window.onFeedbackButtonPressed = function(question_id, type) {
+            var item = document.getElementById(type + '_count_' + question_id);
+            if (item) {
+                var newVal = (parseInt(item.value, 10) || 0) + 1;
+                item.value = String(newVal);
+                item.setAttribute('value', String(newVal));
+            }
+        };
     }
 </script>
+@endonce

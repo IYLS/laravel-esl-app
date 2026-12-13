@@ -67,6 +67,7 @@ class ExportTrackingTest extends TestCase
             'Type of exercises (time)',
             'Reflection',
             'Feedback',
+            'Feedback (time)',
             'Help options (interactions)',
             'Help options (time)',
             'Forum',
@@ -191,14 +192,20 @@ class ExportTrackingTest extends TestCase
     }
 
     #[\PHPUnit\Framework\Attributes\Test]
-    public function it_counts_feedback_openings_per_type()
+    public function it_counts_feedback_openings_and_time_per_type()
     {
         $row = $this->headedRow('Feedback');
+        $time = $this->headedRow('Feedback (time)');
 
         $this->assertSame(3, (int) $row['U1: Feedback: Explanatory']);
         $this->assertSame(1, (int) $row['U1: Feedback: Directive']);
         $this->assertSame(0, $row['U1: Feedback: Elaborative']);
         $this->assertSame(2, (int) $row['U1: Feedback: Knowledge of correct response']);
+
+        $this->assertSame('00:42', $time['U1: Feedback Time: Explanatory']);
+        $this->assertSame('00:15', $time['U1: Feedback Time: Directive']);
+        $this->assertSame('00:00', $time['U1: Feedback Time: Elaborative']);
+        $this->assertSame('01:05', $time['U1: Feedback Time: Knowledge of correct response']);
     }
 
     #[\PHPUnit\Framework\Attributes\Test]
@@ -513,12 +520,14 @@ class ExportTrackingTest extends TestCase
             'question_id' => $statementsQ1->id,
             'feedback_type' => 'Explanatory',
             'open_count' => 3,
+            'time_spent_seconds' => 42,
         ]);
         TrackingFeedbackUsage::create([
             'tracking_id' => $first->id,
             'question_id' => $statementsQ2->id,
             'feedback_type' => 'Directive',
             'open_count' => 1,
+            'time_spent_seconds' => 15,
         ]);
 
         $second = $this->makeTracking($this->evaluatingStatements, 2, 45, 1, 1);
@@ -529,6 +538,7 @@ class ExportTrackingTest extends TestCase
             'question_id' => $statementsQ2->id,
             'feedback_type' => 'Knowledge of Correct Response',
             'open_count' => 2,
+            'time_spent_seconds' => 65,
         ]);
 
         // --- Reflection.
