@@ -1503,6 +1503,8 @@
     };
 
     // Tracking
+    window.InteractionTracker = InteractionTracker;
+
     window.onHelpOptionClicked = function(type) {
         InteractionTracker.stopActiveFeedback({ collapseUI: false });
         HelpOptionsTracking.onOpened(type);
