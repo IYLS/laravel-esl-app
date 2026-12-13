@@ -3,17 +3,21 @@
 namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use App\Models\Tracking;
 use App\Models\UserResponse;
 use App\Models\Exercise;
+use App\Models\Question;
 use App\Models\User;
 use App\Models\Unit;
 use App\Models\Group;
 use App\Models\TrackingHelpUsage;
 use App\Models\TrackingFeedbackUsage;
+use App\Models\StudentInteractionEvent;
 use App\Exports\ExportTracking;
 use App\Exports\InteractionTimelineExport;
 use Carbon\Carbon;
+use Throwable;
 
 class TrackingController extends Controller
 {
@@ -75,72 +79,89 @@ class TrackingController extends Controller
 
     public function store(Request $request, $exercise_id, $user_id)
     {
-        $exercise = Exercise::find($exercise_id);
+        $exercise = Exercise::with(['section', 'exerciseType', 'questions', 'feedbacks'])->findOrFail($exercise_id);
+        $unitId = optional($exercise->section)->unit_id;
+        $createdTracking = null;
+
+        $unlinkedResetCount = StudentInteractionEvent::where('user_id', $user_id)
+            ->where('exercise_id', $exercise->id)
+            ->whereNull('tracking_id')
+            ->where('event_category', StudentInteractionEvent::CATEGORY_EXERCISE)
+            ->where('event_type', 'reset')
+            ->count();
+        $requestedResetCount = max(0, (int) $request->input('reset_count', 0));
+        $finalResetCount = max($requestedResetCount, $unlinkedResetCount);
 
         // Guardar tracking mínimo para voice recognition (no guarda respuestas)
         if ($exercise->exercise_type_id == 5) {
             $intent_number = Tracking::where('exercise_id', $exercise->id)->where('user_id', $user_id)->count() + 1;
+            $submitAction = $this->resolveSubmitAction($request, $intent_number);
+
             $vr_tracking = new Tracking;
             $vr_tracking->intent_number = "$intent_number";
+            $vr_tracking->submit_action = $submitAction;
+            $vr_tracking->reset_count = $finalResetCount;
             $vr_tracking->time_spent_in_seconds = 0;
             $vr_tracking->correct_answers = "0";
             $vr_tracking->wrong_answers = "0";
             $vr_tracking->exercise_id = $exercise_id;
+            $vr_tracking->unit_id = $unitId;
             $vr_tracking->user_id = $user_id;
             $vr_tracking->save();
+
+            $createdTracking = $vr_tracking;
+            $this->linkPendingEventsAndRecordSubmit(
+                $vr_tracking,
+                (int) $user_id,
+                (int) $exercise->id,
+                $unitId ? (int) $unitId : null,
+                $intent_number,
+                $submitAction,
+                $finalResetCount,
+                $unlinkedResetCount
+            );
         }
 
-        if($exercise->exercise_type_id != 5) {
+        if ($exercise->exercise_type_id != 5) {
             $tracking = new Tracking;
 
-            $intent_number = Tracking::where('exercise_id', $exercise->id)->where('user_id', $user_id)->count();
-            $intent_number += 1;
-    
+            $intent_number = Tracking::where('exercise_id', $exercise->id)->where('user_id', $user_id)->count() + 1;
+            $submitAction = $this->resolveSubmitAction($request, $intent_number);
+
             $tracking->intent_number = "$intent_number";
-    
-            if($request->time == null) {
+            $tracking->submit_action = $submitAction;
+            $tracking->reset_count = $finalResetCount;
+
+            if ($request->time == null) {
                 $tracking->time_spent_in_seconds = 0;
             } else {
                 // Convertir formato "HH:MM:SS" o "MM:SS" a segundos
                 $time = $request->time;
                 $parts = explode(':', $time);
-                
+
                 if (count($parts) == 3) {
-                    // Formato HH:MM:SS
-                    $tracking->time_spent_in_seconds = (int)$parts[0] * 3600 + (int)$parts[1] * 60 + (int)$parts[2];
+                    $tracking->time_spent_in_seconds = (int) $parts[0] * 3600 + (int) $parts[1] * 60 + (int) $parts[2];
                 } elseif (count($parts) == 2) {
-                    // Formato MM:SS
-                    $tracking->time_spent_in_seconds = (int)$parts[0] * 60 + (int)$parts[1];
+                    $tracking->time_spent_in_seconds = (int) $parts[0] * 60 + (int) $parts[1];
                 } else {
-                    // Si no es formato válido, asumir que ya viene en segundos
-                    $tracking->time_spent_in_seconds = (int)$time;
+                    $tracking->time_spent_in_seconds = (int) $time;
                 }
             }
-    
-            if($request->correct == null) {
-                $tracking->correct_answers = "0";
-            } else {
-                $tracking->correct_answers = $request->correct;
-            }
-    
-            if($request->wrong == null) {
-                $tracking->wrong_answers = "0";
-            } else {
-                $tracking->wrong_answers = $request->wrong;
-            }
-    
+
+            $tracking->correct_answers = $request->correct === null ? "0" : $request->correct;
+            $tracking->wrong_answers = $request->wrong === null ? "0" : $request->wrong;
             $tracking->exercise_id = $exercise_id;
+            $tracking->unit_id = $unitId;
             $tracking->user_id = $user_id;
             $tracking->save();
-    
-            if($exercise != null and $exercise->exerciseType->underscore_name != 'form')
-            {
-                if ($request->responses != null)
-                {
-                    foreach($request->responses as $id=>$response)
-                    {
+
+            if ($exercise != null && $exercise->exerciseType->underscore_name != 'form') {
+                if ($request->responses != null) {
+                    foreach ($request->responses as $id => $response) {
                         $user_response = new UserResponse;
-                        if($response == null) $response = "";
+                        if ($response == null) {
+                            $response = "";
+                        }
                         $user_response->response = $response;
                         $user_response->question_id = $id;
                         $user_response->tracking_id = $tracking->id;
@@ -148,20 +169,13 @@ class TrackingController extends Controller
                     }
                 }
             } else {
-                foreach($exercise->questions as $question)
-                {
-                    // EXCLUSIVE RESPONSES IS FALSE
-                    if (!$question->exclusive_responses)
-                    {
-                        if ($request->answers != null)
-                        {
-                            foreach($request->answers as $id=>$answer)
-                            {
+                foreach ($exercise->questions as $question) {
+                    if (! $question->exclusive_responses) {
+                        if ($request->answers != null) {
+                            foreach ($request->answers as $id => $answer) {
                                 $question_id = $id;
-                                foreach($answer as $a)
-                                {
-                                    foreach($a as $response)
-                                    {
+                                foreach ($answer as $a) {
+                                    foreach ($a as $response) {
                                         $user_response = new UserResponse;
                                         $user_response->response = $response;
                                         $user_response->question_id = $question_id;
@@ -171,15 +185,11 @@ class TrackingController extends Controller
                                 }
                             }
                         }
-                    // FIXME: EXCLUSIVE RESPONSES IS TRUE
                     } else {
-                        if ($request->answers != null)
-                        {
-                            foreach($request->answers as $id=>$answer)
-                            {
+                        if ($request->answers != null) {
+                            foreach ($request->answers as $id => $answer) {
                                 $question_id = $id;
-                                foreach($answer as $response)
-                                {
+                                foreach ($answer as $response) {
                                     $user_response = new UserResponse;
                                     $user_response->response = $response;
                                     $user_response->question_id = $question_id;
@@ -191,30 +201,87 @@ class TrackingController extends Controller
                     }
                 }
             }
-    
-            // Contadores de feedback por pregunta y tipo
+
+            // Contadores y tiempos de feedback por pregunta y tipo
             foreach ($exercise->questions as $question) {
                 $qid = $question->id;
-                $perQuestionCounts = [
-                    'Directive' => isset($request->directive["$qid"]) ? (int) $request->directive["$qid"] : 0,
-                    'Explanatory' => isset($request->explanatory["$qid"]) ? (int) $request->explanatory["$qid"] : 0,
-                    'Elaborative' => isset($request->elaborative["$qid"]) ? (int) $request->elaborative["$qid"] : 0,
-                    'Knowledge of Correct Response' => isset($request->knowledge["$qid"]) ? (int) $request->knowledge["$qid"] : 0,
+                $perQuestionFeedback = [
+                    'Directive' => [
+                        'slug' => 'directive',
+                        'count' => isset($request->directive["$qid"]) ? max(0, (int) $request->directive["$qid"]) : 0,
+                        'time' => isset($request->directive_time["$qid"]) ? max(0, (int) $request->directive_time["$qid"]) : 0,
+                    ],
+                    'Explanatory' => [
+                        'slug' => 'explanatory',
+                        'count' => isset($request->explanatory["$qid"]) ? max(0, (int) $request->explanatory["$qid"]) : 0,
+                        'time' => isset($request->explanatory_time["$qid"]) ? max(0, (int) $request->explanatory_time["$qid"]) : 0,
+                    ],
+                    'Elaborative' => [
+                        'slug' => 'elaborative',
+                        'count' => isset($request->elaborative["$qid"]) ? max(0, (int) $request->elaborative["$qid"]) : 0,
+                        'time' => isset($request->elaborative_time["$qid"]) ? max(0, (int) $request->elaborative_time["$qid"]) : 0,
+                    ],
+                    'Knowledge of Correct Response' => [
+                        'slug' => 'knowledge',
+                        'count' => isset($request->knowledge["$qid"]) ? max(0, (int) $request->knowledge["$qid"]) : 0,
+                        'time' => isset($request->knowledge_time["$qid"]) ? max(0, (int) $request->knowledge_time["$qid"]) : 0,
+                    ],
                 ];
 
-                foreach ($perQuestionCounts as $feedback_type => $count) {
-                    if ($count > 0) {
+                foreach ($perQuestionFeedback as $feedbackType => $fbData) {
+                    if ($fbData['count'] > 0 || $fbData['time'] > 0) {
+                        $openCount = $fbData['count'] > 0 ? $fbData['count'] : 1;
                         TrackingFeedbackUsage::create([
                             'tracking_id' => $tracking->id,
                             'question_id' => $qid,
-                            'feedback_type' => $feedback_type,
-                            'open_count' => $count,
+                            'feedback_type' => $feedbackType,
+                            'open_count' => $openCount,
+                            'time_spent_seconds' => $fbData['time'],
                         ]);
+
+                        if ($unitId) {
+                            $hasUnlinkedEvent = StudentInteractionEvent::where('user_id', $user_id)
+                                ->where('exercise_id', $exercise->id)
+                                ->where('question_id', $qid)
+                                ->whereNull('tracking_id')
+                                ->where('event_category', StudentInteractionEvent::CATEGORY_FEEDBACK)
+                                ->where('event_type', $fbData['slug'])
+                                ->exists();
+
+                            if (! $hasUnlinkedEvent) {
+                                StudentInteractionEvent::create([
+                                    'user_id' => (int) $user_id,
+                                    'unit_id' => (int) $unitId,
+                                    'exercise_id' => (int) $exercise->id,
+                                    'question_id' => (int) $qid,
+                                    'tracking_id' => (int) $tracking->id,
+                                    'attempt_number' => $intent_number,
+                                    'event_category' => StudentInteractionEvent::CATEGORY_FEEDBACK,
+                                    'event_type' => $fbData['slug'],
+                                    'duration_seconds' => $fbData['time'],
+                                    'metadata' => ['open_count' => $openCount, 'source' => 'form'],
+                                    'occurred_at' => $tracking->created_at ?? Carbon::now(),
+                                ]);
+                            }
+                        }
                     }
                 }
             }
 
-    
+            // Feedback a nivel de ejercicio (ej. imagen de Knowledge en Dictation Cloze tras 3 intentos)
+            $exKnowledgeCount = max(0, (int) $request->input('exercise_knowledge_count', 0));
+            $exKnowledgeTime = max(0, (int) $request->input('exercise_knowledge_time', 0));
+            if ($exKnowledgeCount > 0 || $exKnowledgeTime > 0) {
+                $openCount = $exKnowledgeCount > 0 ? $exKnowledgeCount : 1;
+                TrackingFeedbackUsage::create([
+                    'tracking_id' => $tracking->id,
+                    'question_id' => null,
+                    'feedback_type' => 'Knowledge of Correct Response',
+                    'open_count' => $openCount,
+                    'time_spent_seconds' => $exKnowledgeTime,
+                ]);
+            }
+
             // Guardar help options en la nueva tabla
             $help_options = [
                 'Transcript' => ['count' => $request->transcript_count ?? 0, 'time' => $request->transcript_total_time ?? 0],
@@ -222,54 +289,67 @@ class TrackingController extends Controller
                 'Culture notes' => ['count' => $request->cultural_notes_count ?? 0, 'time' => $request->cultural_notes_total_time ?? 0],
                 'Glossary' => ['count' => $request->glossary_count ?? 0, 'time' => $request->glossary_total_time ?? 0],
                 'Translation' => ['count' => $request->translation_count ?? 0, 'time' => $request->translation_total_time ?? 0],
-                'Dictionary' => ['count' => $request->dictionary_count ?? 0, 'time' => $request->dictionary_total_time ?? 0]
+                'Dictionary' => ['count' => $request->dictionary_count ?? 0, 'time' => $request->dictionary_total_time ?? 0],
             ];
-    
-            foreach($help_options as $help_type => $data) {
+
+            foreach ($help_options as $help_type => $data) {
                 if ($data['count'] > 0 || $data['time'] > 0) {
                     TrackingHelpUsage::create([
                         'tracking_id' => $tracking->id,
                         'help_type' => $help_type,
-                        'open_count' => (int)$data['count'],
-                        'time_spent_seconds' => (int)$data['time']
+                        'open_count' => (int) $data['count'],
+                        'time_spent_seconds' => (int) $data['time'],
                     ]);
                 }
             }
-    
-            $tracking->save();
+
+            $createdTracking = $tracking;
+            $this->linkPendingEventsAndRecordSubmit(
+                $tracking,
+                (int) $user_id,
+                (int) $exercise->id,
+                $unitId ? (int) $unitId : null,
+                $intent_number,
+                $submitAction,
+                $finalResetCount,
+                $unlinkedResetCount
+            );
         }
 
         $message = '🎉 Submission completed successfully! 🎉';
-        if($exercise->feedbacks->where('feedback_type_id', 1)->first() != null) {
+        if ($exercise->feedbacks->where('feedback_type_id', 1)->first() != null) {
             $message = $exercise->feedbacks->where('feedback_type_id', 1)->first()->message;
         }
 
         $status = $this->exerciseStatus($exercise, $user_id);
-        
+
         // Obtener número de intentos actual (después de guardar)
         $attempts_count = Tracking::where('exercise_id', $exercise->id)->where('user_id', $user_id)->count();
-        
+
         // Calcular progreso actualizado de la unidad
         $unit = $exercise->section->unit;
         $total_exercises = 0;
         $completed_count = 0;
-        
-        foreach($unit->sections as $section) {
+
+        foreach ($unit->sections as $section) {
             $section_exercises = $section->exercises->where('exercise_type_id', '!=', 5);
             $total_exercises += $section_exercises->count();
-            
-            foreach($section_exercises as $ex) {
+
+            foreach ($section_exercises as $ex) {
                 $tracking_count = Tracking::where('exercise_id', $ex->id)->where('user_id', $user_id)->count();
-                if($tracking_count >= 1) {
+                if ($tracking_count >= 1) {
                     $completed_count++;
                 }
             }
         }
-        
+
         $unit_progress = $total_exercises > 0 ? round(($completed_count / $total_exercises) * 100) : 0;
 
         return response()->json([
             'result' => 'success',
+            'tracking_id' => $createdTracking?->id,
+            'intent_number' => (int) ($createdTracking?->intent_number ?? $attempts_count),
+            'submit_action' => $createdTracking?->submit_action ?? 'check',
             'feedback_message' => "$message",
             'status_message' => $status['message'],
             'navigation_url' => $status['url'],
@@ -281,9 +361,252 @@ class TrackingController extends Controller
         ]);
     }
 
+    /**
+     * Registra un lote asíncrono de eventos de interacción del estudiante
+     * (clics de video, reset y feedback post-intento con duración en segundos).
+     */
+    public function storeInteractionsBatch(Request $request)
+    {
+        $user = Auth::user();
+        $validated = $request->validate([
+            'events' => ['required', 'array', 'max:200'],
+            'events.*.unit_id' => ['required', 'integer'],
+            'events.*.exercise_id' => ['nullable', 'integer'],
+            'events.*.question_id' => ['nullable', 'integer'],
+            'events.*.tracking_id' => ['nullable', 'integer'],
+            'events.*.attempt_number' => ['nullable', 'integer', 'min:1'],
+            'events.*.event_category' => ['required', 'string', 'max:30'],
+            'events.*.event_type' => ['required', 'string', 'max:40'],
+            'events.*.duration_seconds' => ['nullable', 'integer', 'min:0', 'max:86400'],
+            'events.*.open_count' => ['nullable', 'integer', 'min:0', 'max:1000'],
+            'events.*.video_time_from' => ['nullable', 'numeric', 'min:0'],
+            'events.*.video_time_to' => ['nullable', 'numeric', 'min:0'],
+            'events.*.metadata' => ['nullable', 'array'],
+            'events.*.occurred_at' => ['nullable'],
+        ]);
+
+        $rawEvents = $validated['events'];
+
+        $unitIds = collect($rawEvents)->pluck('unit_id')->filter()->unique()->all();
+        $validUnits = array_flip(Unit::whereIn('id', $unitIds)->pluck('id')->map(fn ($v) => (int) $v)->all());
+
+        $exerciseIds = collect($rawEvents)->pluck('exercise_id')->filter()->unique()->all();
+        $validExercises = empty($exerciseIds)
+            ? []
+            : array_flip(Exercise::whereIn('id', $exerciseIds)->pluck('id')->map(fn ($v) => (int) $v)->all());
+
+        $questionIds = collect($rawEvents)->pluck('question_id')->filter()->unique()->all();
+        $validQuestions = empty($questionIds)
+            ? []
+            : array_flip(Question::whereIn('id', $questionIds)->pluck('id')->map(fn ($v) => (int) $v)->all());
+
+        $trackingIds = collect($rawEvents)->pluck('tracking_id')->filter()->unique()->all();
+        $validTrackings = empty($trackingIds)
+            ? []
+            : array_flip(
+                Tracking::where('user_id', $user->id)
+                    ->whereIn('id', $trackingIds)
+                    ->pluck('id')
+                    ->map(fn ($v) => (int) $v)
+                    ->all()
+            );
+
+        $allowedTypesByCategory = [
+            StudentInteractionEvent::CATEGORY_VIDEO => StudentInteractionEvent::VIDEO_TYPES,
+            StudentInteractionEvent::CATEGORY_EXERCISE => StudentInteractionEvent::EXERCISE_TYPES,
+            StudentInteractionEvent::CATEGORY_FEEDBACK => StudentInteractionEvent::FEEDBACK_TYPES,
+        ];
+
+        $stored = 0;
+
+        foreach ($rawEvents as $item) {
+            $unitId = (int) $item['unit_id'];
+            if (! isset($validUnits[$unitId])) {
+                continue;
+            }
+
+            $category = strtolower(trim((string) $item['event_category']));
+            $type = strtolower(trim((string) $item['event_type']));
+
+            if (! isset($allowedTypesByCategory[$category]) || ! in_array($type, $allowedTypesByCategory[$category], true)) {
+                continue;
+            }
+
+            $exerciseId = isset($item['exercise_id']) && isset($validExercises[(int) $item['exercise_id']])
+                ? (int) $item['exercise_id']
+                : null;
+
+            $questionId = isset($item['question_id']) && isset($validQuestions[(int) $item['question_id']])
+                ? (int) $item['question_id']
+                : null;
+
+            $trackingId = isset($item['tracking_id']) && isset($validTrackings[(int) $item['tracking_id']])
+                ? (int) $item['tracking_id']
+                : null;
+
+            $attemptNumber = max(1, (int) ($item['attempt_number'] ?? 1));
+            $durationSeconds = isset($item['duration_seconds']) ? max(0, (int) $item['duration_seconds']) : null;
+            $occurredAt = $this->parseEventTimestamp($item['occurred_at'] ?? null);
+
+            StudentInteractionEvent::create([
+                'user_id' => (int) $user->id,
+                'unit_id' => $unitId,
+                'exercise_id' => $exerciseId,
+                'question_id' => $questionId,
+                'tracking_id' => $trackingId,
+                'attempt_number' => $attemptNumber,
+                'event_category' => $category,
+                'event_type' => $type,
+                'duration_seconds' => $durationSeconds,
+                'video_time_from' => isset($item['video_time_from']) ? round((float) $item['video_time_from'], 2) : null,
+                'video_time_to' => isset($item['video_time_to']) ? round((float) $item['video_time_to'], 2) : null,
+                'metadata' => $item['metadata'] ?? null,
+                'occurred_at' => $occurredAt,
+            ]);
+
+            if ($category === StudentInteractionEvent::CATEGORY_FEEDBACK && $trackingId !== null) {
+                $canonicalFeedbackType = StudentInteractionEvent::FEEDBACK_TYPE_LABELS[$type] ?? null;
+                $openDelta = array_key_exists('open_count', $item) && $item['open_count'] !== null
+                    ? max(0, (int) $item['open_count'])
+                    : 1;
+                $timeDelta = $durationSeconds ?? 0;
+
+                if ($canonicalFeedbackType !== null && ($openDelta > 0 || $timeDelta > 0)) {
+                    $usageQuery = TrackingFeedbackUsage::where('tracking_id', $trackingId)
+                        ->where('feedback_type', $canonicalFeedbackType);
+
+                    if ($questionId === null) {
+                        $usageQuery->whereNull('question_id');
+                    } else {
+                        $usageQuery->where('question_id', $questionId);
+                    }
+
+                    $usage = $usageQuery->first();
+                    if ($usage) {
+                        $usage->open_count = (int) $usage->open_count + $openDelta;
+                        $usage->time_spent_seconds = (int) $usage->time_spent_seconds + $timeDelta;
+                        $usage->save();
+                    } else {
+                        TrackingFeedbackUsage::create([
+                            'tracking_id' => $trackingId,
+                            'question_id' => $questionId,
+                            'feedback_type' => $canonicalFeedbackType,
+                            'open_count' => $openDelta,
+                            'time_spent_seconds' => $timeDelta,
+                        ]);
+                    }
+                }
+            }
+
+            $stored++;
+        }
+
+        return response()->json([
+            'result' => 'success',
+            'stored' => $stored,
+        ]);
+    }
+
+    private function resolveSubmitAction(Request $request, int $intentNumber): string
+    {
+        $raw = strtolower(trim((string) $request->input('submit_action', '')));
+        if (in_array($raw, ['check', 'try_again'], true)) {
+            return $raw;
+        }
+
+        return $intentNumber > 1 ? 'try_again' : 'check';
+    }
+
+    private function linkPendingEventsAndRecordSubmit(
+        Tracking $tracking,
+        int $userId,
+        int $exerciseId,
+        ?int $unitId,
+        int $intentNumber,
+        string $submitAction,
+        int $finalResetCount,
+        int $unlinkedResetCount
+    ): void {
+        if ($unitId === null) {
+            return;
+        }
+
+        $submittedAt = $tracking->created_at ?? Carbon::now();
+
+        // Si el formulario reportó resets que aún no habían llegado por batch asíncrono, completarlos.
+        $missingResets = $finalResetCount - $unlinkedResetCount;
+        for ($i = 0; $i < $missingResets; $i++) {
+            StudentInteractionEvent::create([
+                'user_id' => $userId,
+                'unit_id' => $unitId,
+                'exercise_id' => $exerciseId,
+                'tracking_id' => (int) $tracking->id,
+                'attempt_number' => $intentNumber,
+                'event_category' => StudentInteractionEvent::CATEGORY_EXERCISE,
+                'event_type' => 'reset',
+                'metadata' => ['source' => 'form_backfill'],
+                'occurred_at' => $submittedAt,
+            ]);
+        }
+
+        // Vincular eventos previos de este ejercicio que aún no tenían tracking_id.
+        StudentInteractionEvent::where('user_id', $userId)
+            ->where('exercise_id', $exerciseId)
+            ->whereNull('tracking_id')
+            ->update([
+                'tracking_id' => (int) $tracking->id,
+                'attempt_number' => $intentNumber,
+            ]);
+
+        // Vincular eventos de video previos en la unidad asociados al ejercicio activo o sin ejercicio.
+        StudentInteractionEvent::where('user_id', $userId)
+            ->where('unit_id', $unitId)
+            ->whereNull('tracking_id')
+            ->where('event_category', StudentInteractionEvent::CATEGORY_VIDEO)
+            ->where(function ($query) use ($exerciseId) {
+                $query->whereNull('exercise_id')->orWhere('exercise_id', $exerciseId);
+            })
+            ->update([
+                'tracking_id' => (int) $tracking->id,
+                'attempt_number' => $intentNumber,
+            ]);
+
+        StudentInteractionEvent::create([
+            'user_id' => $userId,
+            'unit_id' => $unitId,
+            'exercise_id' => $exerciseId,
+            'tracking_id' => (int) $tracking->id,
+            'attempt_number' => $intentNumber,
+            'event_category' => StudentInteractionEvent::CATEGORY_EXERCISE,
+            'event_type' => $submitAction,
+            'occurred_at' => $submittedAt,
+        ]);
+    }
+
+    private function parseEventTimestamp($rawTimestamp): Carbon
+    {
+        if ($rawTimestamp === null || $rawTimestamp === '') {
+            return Carbon::now();
+        }
+
+        try {
+            if (is_numeric($rawTimestamp)) {
+                $num = (float) $rawTimestamp;
+
+                return $num > 10_000_000_000
+                    ? Carbon::createFromTimestampMs((int) $num)
+                    : Carbon::createFromTimestamp((int) $num);
+            }
+
+            return Carbon::parse((string) $rawTimestamp);
+        } catch (Throwable $e) {
+            return Carbon::now();
+        }
+    }
+
     public function show(Request $request, $id)
     {
-        $tracking = Tracking::with(['helpUsage', 'feedbackUsage', 'userResponses.question'])->find($id);
+        $tracking = Tracking::with(['helpUsage', 'feedbackUsage', 'userResponses.question', 'interactionEvents'])->find($id);
 
         $sortedResponses = $tracking->userResponses
             ->sortBy(function (UserResponse $response) {
@@ -509,39 +832,42 @@ class TrackingController extends Controller
     }
 
     private function getNextUnit($exercise, $user_id) {
-        $section = $exercise->section;
-        $unit = $section->unit;
         $user = User::find($user_id);
-        $group = Group::find($user->group_id);
+        $group = ($user && $user->group_id) ? Group::find($user->group_id) : null;
+        if (! $group) {
+            return "";
+        }
+
         $units = $group->units;
         $completed_sections = [];
+        $next_unit = null;
 
-        $next_unit;
-
-        foreach($units as $unit) {
-            foreach($unit->sections as $section) {
+        foreach ($units as $unit) {
+            foreach ($unit->sections as $section) {
                 $exercises = $section->exercises->where('exercise_type_id', '!=', 5);
                 $completed_exercises = [];
-                foreach($exercises as $exercise)
-                {
+                foreach ($exercises as $exercise) {
                     $exercise_tracking_count = Tracking::where('exercise_id', $exercise->id)->where('user_id', $user_id)->count();
-                    if($exercise_tracking_count >= 1) array_push($completed_exercises, $exercise->id);
+                    if ($exercise_tracking_count >= 1) {
+                        array_push($completed_exercises, $exercise->id);
+                    }
                 }
-                if(count($exercises) == count($completed_exercises)) array_push($completed_sections, $section->id);
+                if (count($exercises) == count($completed_exercises)) {
+                    array_push($completed_sections, $section->id);
+                }
             }
-            if(count($unit->sections) == count($completed_sections)) {
-                $u = Unit::where('position', $unit->position + 1)->get()->first();
-                $next_unit = route('student.show', "$u->id");
+            if (count($unit->sections) == count($completed_sections)) {
+                $u = $unit->position !== null
+                    ? Unit::where('position', $unit->position + 1)->first()
+                    : null;
+                if ($u !== null) {
+                    $next_unit = route('student.show', "$u->id");
+                }
                 break;
             }
         }
 
-        if ($next_unit != null and isset($next_unit)) {
-            return $next_unit;
-        } else {
-            return "";
-        }
-
+        return $next_unit !== null ? $next_unit : "";
     }
 
     private function exerciseStatus($exercise, $user_id) {

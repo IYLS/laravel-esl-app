@@ -38,6 +38,20 @@ trait BuildsTrackingSchema
         Schema::create('units', function (Blueprint $table) {
             $table->id();
             $table->string('title')->nullable();
+            $table->string('video_name')->nullable();
+            $table->string('video_copyright')->nullable();
+            $table->boolean('cultural_notes_enabled')->default(false);
+            $table->text('cultural_notes')->nullable();
+            $table->boolean('listening_tips_enabled')->default(false);
+            $table->text('listening_tips')->nullable();
+            $table->boolean('transcript_enabled')->default(false);
+            $table->text('transcript')->nullable();
+            $table->boolean('glossary_enabled')->default(false);
+            $table->text('glossary')->nullable();
+            $table->boolean('translation_enabled')->default(false);
+            $table->text('translation')->nullable();
+            $table->boolean('dictionary_enabled')->default(false);
+            $table->text('dictionary')->nullable();
             $table->integer('position')->nullable();
             $table->timestamps();
             $table->softDeletes();
@@ -179,6 +193,56 @@ trait BuildsTrackingSchema
             $table->text('content');
             $table->integer('user_id')->nullable();
             $table->integer('group_id')->nullable();
+            $table->timestamps();
+            $table->softDeletes();
+        });
+
+        Schema::create('keywords', function (Blueprint $table) {
+            $table->id();
+            $table->string('keyword');
+            $table->text('description')->nullable();
+            $table->integer('unit_id');
+            $table->timestamps();
+            $table->softDeletes();
+        });
+
+        Schema::create('glossed_words', function (Blueprint $table) {
+            $table->id();
+            $table->string('word');
+            $table->text('description')->nullable();
+            $table->integer('unit_id');
+            $table->timestamps();
+            $table->softDeletes();
+        });
+
+        Schema::create('alternatives', function (Blueprint $table) {
+            $table->id();
+            $table->string('title');
+            $table->boolean('correct_alt')->default(false);
+            $table->integer('question_id');
+            $table->timestamps();
+            $table->softDeletes();
+        });
+
+        Schema::create('feedback_types', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+            $table->text('description')->nullable();
+            $table->string('short_description')->nullable();
+            $table->string('level')->nullable();
+            $table->boolean('text_based')->default(true);
+            $table->timestamps();
+            $table->softDeletes();
+        });
+
+        Schema::create('feedback', function (Blueprint $table) {
+            $table->id();
+            $table->text('message')->nullable();
+            $table->string('audio_name')->nullable();
+            $table->string('image_name')->nullable();
+            $table->integer('feedback_type_id');
+            $table->integer('exercise_id')->nullable();
+            $table->integer('question_id')->nullable();
             $table->timestamps();
             $table->softDeletes();
         });
