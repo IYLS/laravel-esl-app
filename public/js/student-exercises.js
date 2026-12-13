@@ -1239,18 +1239,21 @@
                 'data-bs-dismiss': 'modal'
             }, 'Check results');
 
-            const statusButton = StudentUtils.createElement('button', {
-                'class': 'text-center btn btn-primary btn-sm',
-                'type': 'button'
-            });
-
-            const buttonText = type === 'section' ? 'Next stage' : `Next ${type}`;
-            statusButton.innerHTML = buttonText;
-            statusButton.setAttribute('onclick', `goTo('${url}', '${type}', '${currentExerciseUrl}')`);
+            const hasNextUrl = typeof url === 'string' && url.trim() !== '';
 
             // Construir estructura
             buttonContainer.appendChild(cancelButton);
-            buttonContainer.appendChild(statusButton);
+            if (hasNextUrl) {
+                const statusButton = StudentUtils.createElement('button', {
+                    'class': 'text-center btn btn-primary btn-sm',
+                    'type': 'button'
+                });
+
+                const buttonText = type === 'section' ? 'Next stage' : `Next ${type}`;
+                statusButton.innerHTML = buttonText;
+                statusButton.setAttribute('onclick', `goTo('${url}', '${type}', '${currentExerciseUrl}')`);
+                buttonContainer.appendChild(statusButton);
+            }
             messageContainer.appendChild(messageText);
             messageContainer.appendChild(statusText);
             messageContainer.appendChild(buttonContainer);
@@ -1307,10 +1310,14 @@
          * Cambia a una sección específica
          */
         switchToSection(sectionId) {
-            const wantedTabButton = document.querySelector(`button#${sectionId}-tab`);
+            if (!sectionId || typeof sectionId !== 'string' || sectionId.trim() === '') {
+                return;
+            }
+
+            const wantedTabButton = document.getElementById(`${sectionId}-tab`);
             const activeTabButton = document.querySelector(`button.section-btn.active`);
 
-            const wantedTabPane = document.querySelector(`div#${sectionId}`);
+            const wantedTabPane = document.getElementById(sectionId);
             const activeTabPane = document.querySelector(`div.section-pane.active`);
 
             if (activeTabButton && wantedTabButton) {
@@ -1332,11 +1339,15 @@
          * Cambia a un ejercicio específico
          */
         switchToExercise(exerciseId, currentExerciseId) {
-            const wantedTabButton = document.querySelector(`button#${exerciseId}-tab`);
-            const activeTabButton = document.querySelector(`button#${currentExerciseId}-tab`);
+            if (!exerciseId || typeof exerciseId !== 'string' || exerciseId.trim() === '') {
+                return;
+            }
 
-            const wantedTabPane = document.querySelector(`div#${exerciseId}`);
-            const activeTabPane = document.querySelector(`div#${currentExerciseId}`);
+            const wantedTabButton = document.getElementById(`${exerciseId}-tab`);
+            const activeTabButton = currentExerciseId ? document.getElementById(`${currentExerciseId}-tab`) : null;
+
+            const wantedTabPane = document.getElementById(exerciseId);
+            const activeTabPane = currentExerciseId ? document.getElementById(currentExerciseId) : null;
 
             if (activeTabButton && wantedTabButton) {
                 activeTabButton.classList.remove('active');
