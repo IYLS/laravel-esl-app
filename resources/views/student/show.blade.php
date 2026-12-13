@@ -73,8 +73,8 @@
     {{-- Video section --}}
     <div class="col-12 col-xl-4">
         @if(isset($unit->video_name) and $unit->video_name != null and $unit->video_name != '')
-            <div class="ratio ratio-16x9 mt-3">
-                <video id="unit-video-{{ $unit->id }}" title="Video" allowfullscreen controls>
+            <div class="ratio ratio-16x9 mt-3 esl-video-wrapper" data-video-target="unit" data-unit-id="{{ $unit->id }}">
+                <video id="unit-video-{{ $unit->id }}" title="Video" allowfullscreen controls preload="metadata">
                     <source src="{{ asset('storage/files') . "/" . $unit->video_name }}">
                 </video>
             </div>
@@ -269,9 +269,11 @@
                                         @include('layouts.tracking.tracking_complete')
 
                                         @if(isset($e->video_name) and $e->video_name != null and $e->video_name != '')
-                                            <video id="exercise-video-{{ $e->id }}" title="Video" allowfullscreen controls class="ratio ratio-16x9 mt-3 w-75">
-                                                <source src="{{ asset('storage/files') . "/" . $e->video_name }}">
-                                            </video>
+                                            <div class="ratio ratio-16x9 mt-3 w-75 esl-video-wrapper" data-video-target="exercise" data-exercise-id="{{ $e->id }}" data-unit-id="{{ $unit->id }}">
+                                                <video id="exercise-video-{{ $e->id }}" title="Video" allowfullscreen controls preload="metadata">
+                                                    <source src="{{ asset('storage/files') . "/" . $e->video_name }}">
+                                                </video>
+                                            </div>
                                         @endif
 
                                         @if(isset($e->image_name) and $e->image_name != null and $e->image_name != '')
@@ -368,14 +370,29 @@
     </div>
 </div>
 
+{{-- Contexto de telemetría de interacciones del estudiante --}}
+<script>
+    window.studentTrackingContext = {
+        unitId: {{ json_encode((int) $unit->id) }},
+        userId: {{ json_encode((int) $user->id) }},
+        batchUrl: {{ json_encode(route('student.interactions.batch')) }},
+        csrfToken: {{ json_encode(csrf_token()) }},
+        firstExerciseId: {{ json_encode(isset($first_exercise_id) ? (int) $first_exercise_id : null) }},
+        attemptsByExercise: {!! json_encode($attempts_by_exercise ?? (object) []) !!}
+    };
+</script>
+
 {{-- JavaScript modularizado y organizado --}}
-<script src="{{ asset('js/student-exercises.js') }}"></script>
-<script src="{{ asset('js/modules/videoHandler.js') }}"></script>
+<script src="{{ asset('js/student-exercises.js') }}?v={{ @filemtime(public_path('js/student-exercises.js')) ?: time() }}"></script>
+<script src="{{ asset('js/modules/videoHandler.js') }}?v={{ @filemtime(public_path('js/modules/videoHandler.js')) ?: time() }}"></script>
 
 <script>
     // Inicializar variables necesarias desde PHP
     @if(isset($has_exercises) && $has_exercises)
     window.current_exercise_id = {{ json_encode($first_exercise_id) }};
+    if (typeof setCurrentExercise === 'function') {
+        setCurrentExercise({{ json_encode((int) $first_exercise_id) }});
+    }
     
     // Inicializar timer al cargar la página
     if (typeof startTimer === 'function') {
