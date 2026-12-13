@@ -373,12 +373,12 @@
 {{-- Contexto de telemetría de interacciones del estudiante --}}
 <script>
     window.studentTrackingContext = {
-        unitId: {{ json_encode((int) $unit->id) }},
-        userId: {{ json_encode((int) $user->id) }},
-        batchUrl: {{ json_encode(route('student.interactions.batch')) }},
-        csrfToken: {{ json_encode(csrf_token()) }},
-        firstExerciseId: {{ json_encode(isset($first_exercise_id) ? (int) $first_exercise_id : null) }},
-        attemptsByExercise: {!! json_encode($attempts_by_exercise ?? (object) []) !!}
+        unitId: @json((int) $unit->id),
+        userId: @json((int) $user->id),
+        batchUrl: @json(route('student.interactions.batch')),
+        csrfToken: @json(csrf_token()),
+        firstExerciseId: @json(isset($first_exercise_id) ? (int) $first_exercise_id : null),
+        attemptsByExercise: @json($attempts_by_exercise ?? (object) [])
     };
 </script>
 
@@ -389,9 +389,9 @@
 <script>
     // Inicializar variables necesarias desde PHP
     @if(isset($has_exercises) && $has_exercises)
-    window.current_exercise_id = {{ json_encode($first_exercise_id) }};
+    window.current_exercise_id = @json((int) $first_exercise_id);
     if (typeof setCurrentExercise === 'function') {
-        setCurrentExercise({{ json_encode((int) $first_exercise_id) }});
+        setCurrentExercise(@json((int) $first_exercise_id));
     }
     
     // Inicializar timer al cargar la página
