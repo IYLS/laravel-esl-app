@@ -18,8 +18,9 @@
                             @endforeach
                         </select>
                         <small class="text-muted">
-                            Genera un Excel con una fila por estudiante e intento, con sus respuestas y aperturas de
-                            feedback en los ejercicios Checking understanding y Dictation cloze.
+                            Genera un Excel agrupado por Unidad e Intento con los clics de video (play, pause, stop,
+                            rewind, forward), acciones Check / Try again / Reset, selecciones por pregunta y aperturas
+                            más tiempo de interacción por cada tipo de feedback, junto con la línea de tiempo detallada.
                         </small>
                     </div>
                     <div class="modal-footer">

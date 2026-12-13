@@ -249,11 +249,70 @@
                 <div class="tracking-info-value">{{ $tracking->intent_number }}</div>
             </div>
             <div class="tracking-info-item">
+                <div class="tracking-info-label">Submit Action</div>
+                <div class="tracking-info-value">
+                    @php
+                        $isRetryAction = ($tracking->submit_action ?? 'check') === 'try_again' || (int) $tracking->intent_number > 1;
+                    @endphp
+                    {{ $isRetryAction ? 'Try again' : 'Check' }}
+                </div>
+            </div>
+            <div class="tracking-info-item">
+                <div class="tracking-info-label">Reset Clicks</div>
+                <div class="tracking-info-value">{{ $tracking->reset_count ?? 0 }}</div>
+            </div>
+            <div class="tracking-info-item">
                 <div class="tracking-info-label">Date</div>
-                <div class="tracking-info-value">{{ date('d/m/Y - h:i:s', strtotime($tracking->created_at)); }}</div>
+                <div class="tracking-info-value">{{ date('d/m/Y - H:i:s', strtotime($tracking->created_at)); }}</div>
             </div>
         </div>
     </div>
+
+    @php
+        $videoEvents = ($tracking->interactionEvents ?? collect())->where('event_category', 'video')->sortBy('occurred_at');
+    @endphp
+    @if($videoEvents->isNotEmpty())
+    <div class="tracking-section">
+        <div class="tracking-section-title">
+            <span class="material-symbols-outlined">smart_display</span>
+            <span>Video Interactions</span>
+        </div>
+        <div class="tracking-info-grid mb-3">
+            @foreach(['play' => 'Play', 'pause' => 'Pause', 'stop' => 'Stop', 'rewind' => 'Rewind', 'forward' => 'Forward'] as $vKey => $vLabel)
+                <div class="tracking-info-item">
+                    <div class="tracking-info-label">{{ $vLabel }}</div>
+                    <div class="tracking-info-value">{{ $videoEvents->where('event_type', $vKey)->count() }}</div>
+                </div>
+            @endforeach
+        </div>
+        <table class="tracking-table">
+            <thead>
+                <tr>
+                    <th>Action</th>
+                    <th>Video Position</th>
+                    <th>Timestamp</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach($videoEvents as $vEvent)
+                    <tr>
+                        <td><strong>{{ ucfirst($vEvent->event_type) }}</strong></td>
+                        <td>
+                            @if(in_array($vEvent->event_type, ['rewind', 'forward', 'stop']) && $vEvent->video_time_from !== null && $vEvent->video_time_to !== null)
+                                {{ gmdate('i:s', (int) round($vEvent->video_time_from)) }} &rarr; {{ gmdate('i:s', (int) round($vEvent->video_time_to)) }}
+                            @elseif($vEvent->video_time_from !== null)
+                                {{ gmdate('i:s', (int) round($vEvent->video_time_from)) }}
+                            @else
+                                &mdash;
+                            @endif
+                        </td>
+                        <td>{{ $vEvent->occurred_at ? $vEvent->occurred_at->format('d/m/Y - H:i:s') : '—' }}</td>
+                    </tr>
+                @endforeach
+            </tbody>
+        </table>
+    </div>
+    @endif
 
     @if($tracking->helpUsage->count() > 0)
     <div class="tracking-section">

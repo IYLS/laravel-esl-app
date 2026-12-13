@@ -16,6 +16,7 @@ final class ExportAttempt
      * @param  array<string,array{count:int,seconds:int}>  $helpUsage  help_type => totales
      * @param  array<string,int>  $feedbackUsage  feedback_type => veces abierto
      * @param  array<int,string[]>  $responses  question_id => respuestas no vacías, ya recortadas
+     * @param  array<string,int>  $feedbackTime  feedback_type => segundos acumulados
      */
     public function __construct(
         public readonly int $timeSpentSeconds,
@@ -25,6 +26,7 @@ final class ExportAttempt
         public readonly array $helpUsage,
         public readonly array $feedbackUsage,
         public readonly array $responses,
+        public readonly array $feedbackTime = [],
     ) {
     }
 
@@ -38,9 +40,11 @@ final class ExportAttempt
         }
 
         $feedback = [];
+        $feedbackTime = [];
         foreach ($tracking->feedbackUsage as $usage) {
             $type = (string) $usage->feedback_type;
             $feedback[$type] = ($feedback[$type] ?? 0) + (int) $usage->open_count;
+            $feedbackTime[$type] = ($feedbackTime[$type] ?? 0) + (int) ($usage->time_spent_seconds ?? 0);
         }
 
         $responses = [];
@@ -60,6 +64,7 @@ final class ExportAttempt
             $help,
             $feedback,
             $responses,
+            $feedbackTime,
         );
     }
 }
